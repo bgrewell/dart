@@ -143,25 +143,61 @@ func waitForNetwork(ctx context.Context, server lxd.InstanceServer, name string,
 // CreateBridgeNetwork creates a bridge network with specific subnet and gateway.
 // nat controls NAT for both address families; disabling it yields an isolated
 // (air-gapped) bridge where instances get DHCP addresses but no route to the
-// outside world. ipv6.nat must be set explicitly — LXD auto-assigns an IPv6
-// subnet with NAT enabled by default, which would leak internet access.
+// outside world.
+//
+// ipv6.Address is the bridge's ipv6.address: auto, none, or an address with
+// a prefix length. Empty means none: a bridge with IPv6 sends router
+// advertisements, and guests take a default route from them on whichever NIC
+// hears them. With IPv6 on, ipv6.nat is set explicitly, since LXD enables it
+// by default, which would leak internet access from a nat: false bridge, and
+// ipv6.StatefulDHCP turns on stateful DHCPv6, which LXD needs to hand out a
+// NIC's fixed ipv6.address. With IPv6 off neither is set.
+//
 // The subnet and gateway are validated here so a malformed config fails with
 // a clear message instead of an obscure server-side error.
-func CreateBridgeNetwork(ctx context.Context, server lxd.InstanceServer, name, subnet, gateway string, nat bool) error {
+func CreateBridgeNetwork(ctx context.Context, server lxd.InstanceServer, name, subnet, gateway string, nat bool, ipv6 BridgeIPv6) error {
+	config, err := bridgeConfig(name, subnet, gateway, nat, ipv6)
+	if err != nil {
+		return err
+	}
+	return CreateNetwork(ctx, server, name, "bridge", config)
+}
+
+// BridgeIPv6 is a bridge's IPv6 setup.
+type BridgeIPv6 struct {
+	// Address is the bridge's ipv6.address: auto, none, or an address with
+	// a prefix length. Empty means none.
+	Address string
+	// StatefulDHCP turns on stateful DHCPv6, so the bridge can hand out
+	// fixed IPv6 addresses.
+	StatefulDHCP bool
+}
+
+// bridgeConfig builds the config CreateBridgeNetwork creates a bridge with.
+func bridgeConfig(name, subnet, gateway string, nat bool, ipv6 BridgeIPv6) (map[string]string, error) {
 	if _, _, err := net.ParseCIDR(subnet); err != nil {
-		return fmt.Errorf("network %s: subnet %q is not valid CIDR notation: %w", name, subnet, err)
+		return nil, fmt.Errorf("network %s: subnet %q is not valid CIDR notation: %w", name, subnet, err)
 	}
 	if net.ParseIP(gateway) == nil {
-		return fmt.Errorf("network %s: gateway %q is not a valid IP address", name, gateway)
+		return nil, fmt.Errorf("network %s: gateway %q is not a valid IP address", name, gateway)
+	}
+	address := ipv6.Address
+	if address == "" {
+		address = "none"
 	}
 
 	config := map[string]string{
 		"ipv4.address": gateway + "/" + getSubnetMask(subnet),
 		"ipv4.nat":     strconv.FormatBool(nat),
-		"ipv6.nat":     strconv.FormatBool(nat),
+		"ipv6.address": address,
 	}
-
-	return CreateNetwork(ctx, server, name, "bridge", config)
+	if address != "none" {
+		config["ipv6.nat"] = strconv.FormatBool(nat)
+		if ipv6.StatefulDHCP {
+			config["ipv6.dhcp.stateful"] = "true"
+		}
+	}
+	return config, nil
 }
 
 // UpdateNetwork updates an existing network configuration

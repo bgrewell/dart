@@ -120,6 +120,9 @@ type NodeConfig struct {
 	// about one option marks that option's line rather than the start of
 	// the enclosing block.
 	OptionLocs map[string]SourceLocation `json:"-" yaml:"-"`
+	// NetworkIPLocs is where each entry of an lxd node's networks option
+	// writes its ip, by entry index; zero where it writes none.
+	NetworkIPLocs []SourceLocation `json:"-" yaml:"-"`
 }
 
 // TestConfig is the configuration for a single test
@@ -190,8 +193,19 @@ type LxdNetworkConfig struct {
 	// set to false for air-gapped networks where instances must not reach
 	// the internet from the moment they boot.
 	Nat *bool `json:"nat,omitempty" yaml:"nat,omitempty"`
+	// IPv6 is the bridge's ipv6.address: auto, none, or the bridge's own
+	// address with a prefix length such as fd42::1/64. When omitted the
+	// loader sets it to none. A network an lxd node gives an IPv6 ip: must
+	// set it to an address.
+	IPv6 string `json:"ipv6,omitempty" yaml:"ipv6,omitempty"`
+	// StatefulDHCPv6 is set by the loader when an lxd node gives this
+	// network an IPv6 ip:, which LXD hands out only through stateful
+	// DHCPv6.
+	StatefulDHCPv6 bool `json:"-" yaml:"-"`
 	// Loc is the entry's position in the suite file, for error messages
 	Loc SourceLocation `json:"-" yaml:"-"`
+	// IPv6Loc is where the entry's ipv6 key is written, if it is
+	IPv6Loc SourceLocation `json:"-" yaml:"-"`
 }
 
 // LxdProfileConfig is the configuration for an LXD profile
@@ -309,6 +323,7 @@ func ParseConfigurationWithVars(data []byte, location string, cliVars map[string
 	if err := validateConfiguration(config); err != nil {
 		return nil, err
 	}
+	resolveLxdNetworkIPv6(config)
 
 	// Expand multi-node configurations
 	config.Setup = expandStepConfigs(config.Setup)
@@ -585,6 +600,12 @@ func validateConfiguration(cfg *Configuration) error {
 				Location: test.Loc,
 			}
 		}
+	}
+	if err := validateLxdNetworkIPv6(cfg.Lxd); err != nil {
+		return err
+	}
+	if err := validateLxdNodeAddresses(cfg); err != nil {
+		return err
 	}
 	return validateLxdProjectNetworks(cfg.Lxd)
 }
