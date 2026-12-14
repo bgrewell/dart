@@ -2,8 +2,11 @@ package lxd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -43,12 +46,41 @@ func CreateNetwork(ctx context.Context, server lxd.InstanceServer, name, network
 		},
 	}
 
-	err := server.CreateNetwork(req)
+	// The client's CreateNetwork drops the background operation that newer
+	// servers answer with, and with it the reason a network failed to
+	// start; RawOperation keeps it
+	op, _, err := server.RawOperation(http.MethodPost, "/networks", req, "")
 	if err != nil {
+		return fmt.Errorf("failed to create network %s: %w", name, err)
+	}
+	if err := waitForOperation(ctx, op); err != nil {
 		return fmt.Errorf("failed to create network %s: %w", name, err)
 	}
 
 	return waitForNetwork(ctx, server, name, true)
+}
+
+// waitForOperation waits for the background operation a network request
+// was answered with, and returns its error: for a create that failed to
+// start, LXD's own reason, such as dnsmasq failing to bind its address.
+//
+// A server that handles the request synchronously has already answered
+// with any error; RawOperation then returns an operation with no ID, which
+// is not waited on, as Wait would block for events about an operation that
+// does not exist. On such a server RawOperation's early event listener is
+// left registered on the client's event connection, a small leak per
+// request that the client API offers no way to release.
+func waitForOperation(ctx context.Context, op lxd.Operation) error {
+	if op == nil || op.Get().ID == "" {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(ctx, networkWaitTimeout)
+	defer cancel()
+	err := op.WaitContext(wctx)
+	if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("timed out after %s waiting for LXD operation %s", networkWaitTimeout, op.Get().ID)
+	}
+	return err
 }
 
 // Networks are polled this often, for at most this long, after a create or
@@ -73,6 +105,7 @@ func waitForNetwork(ctx context.Context, server lxd.InstanceServer, name string,
 	}
 
 	deadline := time.Now().Add(networkWaitTimeout)
+	seen := false
 	for {
 		network, _, err := server.GetNetwork(name)
 		switch {
@@ -80,10 +113,19 @@ func waitForNetwork(ctx context.Context, server lxd.InstanceServer, name string,
 			return fmt.Errorf("failed to check network %s while waiting for it to be %s: %w", name, want, err)
 		case err != nil && !present:
 			return nil
-		case err == nil && present && network.Status == api.NetworkStatusCreated:
+		case err != nil && seen:
+			// Seen, then gone: LXD deletes a network that fails to start,
+			// and waiting on would only end in a timeout that hides why
+			return fmt.Errorf("network %s disappeared while it was being created: LXD removes a network "+
+				"that fails to start; see `lxc operation list` and the LXD log (lxd.log) for the reason", name)
+		case err != nil:
+			// Not created yet
+		case present && network.Status == api.NetworkStatusCreated:
 			return nil
-		case err == nil && present && network.Status == api.NetworkStatusErrored:
+		case present && network.Status == api.NetworkStatusErrored:
 			return fmt.Errorf("network %s was created in the %s state", name, network.Status)
+		default:
+			seen = true
 		}
 
 		if !time.Now().Before(deadline) {
@@ -146,10 +188,14 @@ func UpdateNetwork(ctx context.Context, server lxd.InstanceServer, name string, 
 	return nil
 }
 
-// DeleteNetwork deletes a network
+// DeleteNetwork deletes a network. Like CreateNetwork, it waits for the
+// request's background operation, so a failed delete reports LXD's reason.
 func DeleteNetwork(ctx context.Context, server lxd.InstanceServer, name string) error {
-	err := server.DeleteNetwork(name)
+	op, _, err := server.RawOperation(http.MethodDelete, "/networks/"+url.PathEscape(name), nil, "")
 	if err != nil {
+		return fmt.Errorf("failed to delete network %s: %w", name, err)
+	}
+	if err := waitForOperation(ctx, op); err != nil {
 		return fmt.Errorf("failed to delete network %s: %w", name, err)
 	}
 	return waitForNetwork(ctx, server, name, false)
