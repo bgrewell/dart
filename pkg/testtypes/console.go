@@ -280,7 +280,7 @@ func (t *ConsoleTest) saveFailureShot(session ifaces.ConsoleSession) string {
 	if err != nil {
 		return fmt.Sprintf("failure screenshot not saved: %v", err)
 	}
-	path, err := t.store.Save(t.failureShotID(), "png", png)
+	path, err := artifacts.SaveFailure(t.store, t.failureShotID(), "png", png)
 	if err != nil {
 		return fmt.Sprintf("failure screenshot not saved: %v", err)
 	}

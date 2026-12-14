@@ -40,6 +40,7 @@ Options:
     -co       --color           auto         Colorize output: auto (a terminal), always, or never
     -rs       --resume          -            Resume from the named checkpoint left by an earlier run (with --cleanup none)
     -cu       --cleanup         -            What to remove at the end: created (default), none, or all
+    -ad       --artifacts-dir   -            Save screenshots, collected files and manifest.json here (default dart-artifacts/<suite>-<UTC time>)
 ```
 
 Flags with no default show `-` in the default column; that is the placeholder
@@ -47,8 +48,8 @@ the usage library prints for an unset string, not a literal value.
 
 Several short forms do not follow from their long names and are worth
 memorising: `-ck` for `--check`, `-ub` for `--until-behavior`, `-var` for
-`--vars`, `-sk` for `--skip`, `-rs` for `--resume`, `-cu` for `--cleanup`, and
-`-V` (capital) for `--version`.
+`--vars`, `-sk` for `--skip`, `-rs` for `--resume`, `-cu` for `--cleanup`,
+`-ad` for `--artifacts-dir`, and `-V` (capital) for `--version`.
 
 DART accepts no positional arguments. The suite file is selected with
 `-c`/`--config`, which defaults to `config.yaml` in the working directory.
@@ -368,8 +369,17 @@ written unchanged.
 
 ### Artifacts
 
-Files a run produces for people to look at, currently console screenshots,
-go to an artifacts directory:
+Files a run produces for people to look at go to an artifacts directory:
+
+- console screenshots (see [Console steps](steps.md#console-console)), including the
+  screenshot a failing `console` test takes;
+- files an `execute` step or test leaves in `$DART_ARTIFACTS_DIR` or names
+  with its `artifacts:` option (see
+  [Collecting files](steps.md#collecting-files-from-execute));
+- `manifest.json`, which lists them with each step's or test's `doc:` block
+  (see below).
+
+By default the directory is
 
 ```text
 ./dart-artifacts/<suite-slug>-<UTC yyyymmddThhmmssZ>/
@@ -377,16 +387,111 @@ go to an artifacts directory:
 
 `<suite-slug>` is the `suite:` name lowercased, with each run of other
 characters replaced by `-`. The path is relative to the directory DART runs
-in. The directory is created only when the first file is saved, so a run that
-takes no screenshots leaves nothing behind. When it was created, DART prints
-`Artifacts saved to <dir>` at the end of the run.
+in. `--artifacts-dir <dir>` (`-ad`) uses `<dir>` instead, created if needed.
+Give it a new or empty directory: DART never overwrites a file, so a
+screenshot or collected file whose name already exists there fails the step
+that saves it. The manifest is the exception, replaced on each run.
+
+The directory is created only when something is written to it, so a run with
+no screenshots, no collected files and no `doc:` blocks leaves nothing behind.
+When it was created, DART prints `Artifacts saved to <dir>` at the end of the
+run.
 
 With `-i N` and N greater than 1, each iteration writes to its own
-`iteration-<n>/` subdirectory, because every iteration saves the same names.
+`iteration-<n>/` subdirectory, with its own `manifest.json`, because every
+iteration saves the same names.
 
 A name is never overwritten. Two screenshots that would get the same file
-name are a configuration error, reported when the suite is loaded and by
-`--check`.
+name, two `doc:` blocks with the same id, a doc id that is a screenshot's file
+name (such as `boot.png` beside a screenshot `boot`), and the doc id
+`manifest.json` are configuration errors, reported when the suite is loaded
+and by `--check`.
+
+Layout of a run:
+
+```text
+<artifacts dir>/
+  manifest.json
+  boot-menu.png                 console screenshot, by its id
+  login-works-failure.png       failure screenshot of test "login works"
+  install/                      files an execute step with doc id "install" collected
+    install.log
+  write-report-4/               files of an execute step without a doc block
+    report.html
+```
+
+Collected files go in a directory named after the step's or test's doc id, or,
+without a `doc:` block, after its name and its position in the run. A step or
+test written for several nodes adds `-<node>` to either, as screenshot ids do.
+
+A doc id always gets exactly its own directory: every doc id in the suite is
+set aside before the run starts. A step or test without a `doc:` block whose
+generated name is a doc id, or a name another entry already has, gets `-2`
+added, or `-3` and so on, until the name is free. For example, a test named
+`write report` at position 2 would get `write-report-2/`; if another test has
+`doc: {id: write-report-2}`, that test keeps `write-report-2/` and the first
+gets `write-report-2-2/`. The manifest's `path` fields always give the
+directory actually used.
+
+#### The manifest
+
+`manifest.json` has an entry for every setup step, test and teardown step that
+has a `doc:` block or produced at least one artifact, in the order they ran. A
+step skipped because the run resumed from a checkpoint, and a test skipped by
+`skip_if`/`skip_unless`, still gets its entry when it has a `doc:` block. The
+manifest is written when the run ends, however it ends, through a temporary
+file renamed into place, so it is never seen half-written.
+
+```json
+{
+  "manifest_version": 1,
+  "suite": "Installer docs",
+  "started_at": "2026-12-14T10:00:00Z",
+  "finished_at": "2026-12-14T10:20:41Z",
+  "iteration": 1,
+  "entries": [
+    {
+      "order": 3,
+      "phase": "setup",
+      "name": "boot the installer",
+      "node": "vm",
+      "status": "passed",
+      "started_at": "2026-12-14T10:01:12Z",
+      "duration_ms": 41210,
+      "doc": {
+        "id": "boot",
+        "title": "Boot the installer",
+        "caption": "The boot menu",
+        "section": "Installation"
+      },
+      "artifacts": [
+        {
+          "path": "boot-menu.png",
+          "kind": "screenshot",
+          "source": "console",
+          "sha256": "9f2c…",
+          "size": 48213
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `manifest_version` | `1`. It changes only when a field changes meaning or is removed. |
+| `iteration` | The iteration, `1` without `-i`. |
+| `order` | The position of the step or test in the run, counting every setup step, test and teardown step, so it increases through the list and may skip numbers. |
+| `phase` | `setup`, `test` or `teardown`. |
+| `status` | `passed`, `failed` or `skipped`. A test passes when every check passed; a test with no checks that ran counts as passed. |
+| `skip_reason` | Why a skipped entry did not run, such as `resumed from checkpoint base`. Left out otherwise. |
+| `duration_ms` | How long the step or test ran, in milliseconds. |
+| `doc` | The `doc:` block, with its id as resolved for the node. Left out when there is none. |
+| `artifacts` | The entry's files, possibly empty. `path` is relative to the artifacts directory, with `/` separators. `kind` is `screenshot`, `screen-text` or `file`; `source` is `console`, `execute` or `failure` (a failing test's screenshot). `sha256` and `size` describe the file as written. |
+
+A JSON report (`-r json:…`) carries the same entries as `artifacts`, with the
+directory as `artifacts_dir`; see [Report Formats](#report-formats).
 
 ### What an Abort Skips
 
@@ -563,12 +668,16 @@ dart -c suite.yaml -r junit:results.xml,json:results.json
       "failures": ["check: detail"],
       "reason": "string"
     }
-  ]
+  ],
+  "artifacts_dir": "string",
+  "artifacts": []
 }
 ```
 
 `failures` is omitted when empty, `reason` is omitted when empty, and `tests`
-is `null` when no test records were produced. The status vocabulary is:
+is `null` when no test records were produced. `artifacts_dir` and `artifacts`
+repeat the run's artifacts manifest (its directory and its `entries`; see
+[The manifest](#the-manifest)) and are omitted when it has no entries. The status vocabulary is:
 
 | Status | Meaning |
 |--------|---------|

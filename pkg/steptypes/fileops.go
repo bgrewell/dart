@@ -45,6 +45,16 @@ func fileOpsFor(node ifaces.Node) fileOps {
 	return execFileOps{node: node}
 }
 
+// isLocal reports whether node runs commands on the machine running DART:
+// a local node, or none (steps constructed directly, e.g. in tests).
+func isLocal(node ifaces.Node) bool {
+	if node == nil {
+		return true
+	}
+	_, ok := node.(*nodetypes.LocalNode)
+	return ok
+}
+
 // localFileOps implements fileOps against the local filesystem.
 type localFileOps struct{}
 

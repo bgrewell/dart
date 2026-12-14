@@ -79,9 +79,11 @@ type LxdConfig struct {
 
 // StepConfig is the configuration for a single setup/teardown step
 type StepConfig struct {
-	Name    string         `json:"name" yaml:"name"`
-	Node    NodeReference  `json:"node" yaml:"node"`
-	Step    StepDetails    `json:"step" yaml:"step"`
+	Name string        `json:"name" yaml:"name"`
+	Node NodeReference `json:"node" yaml:"node"`
+	Step StepDetails   `json:"step" yaml:"step"`
+	// Doc describes the step for documentation built from the run.
+	Doc     *DocConfig     `json:"doc,omitempty" yaml:"doc"`
 	Loc     SourceLocation `json:"-" yaml:"-"`
 	NodeLoc SourceLocation `json:"-" yaml:"-"`
 	// SuiteDir carries the suite file's directory to step construction, so
@@ -143,7 +145,9 @@ type TestConfig struct {
 	// timeout elapses — for eventually-consistent assertions.
 	Retry *RetryConfig `json:"retry,omitempty" yaml:"retry,omitempty"`
 	// Tags label the test for --only/--skip filtering.
-	Tags    []string       `json:"tags,omitempty" yaml:"tags,omitempty"`
+	Tags []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	// Doc describes the test for documentation built from the run.
+	Doc     *DocConfig     `json:"doc,omitempty" yaml:"doc"`
 	Loc     SourceLocation `json:"-" yaml:"-"`
 	NodeLoc SourceLocation `json:"-" yaml:"-"`
 	TypeLoc SourceLocation `json:"-" yaml:"-"`
@@ -610,6 +614,9 @@ func validateConfiguration(cfg *Configuration) error {
 	if err := validateCheckpoints(cfg); err != nil {
 		return err
 	}
+	if err := validateDocs(cfg); err != nil {
+		return err
+	}
 	return validateLxdProjectNetworks(cfg.Lxd)
 }
 
@@ -753,6 +760,7 @@ func expandStepConfigs(configs []*StepConfig) []*StepConfig {
 					Name:       cfg.Name,
 					Node:       NodeReference{nodeName},
 					Step:       cfg.Step,
+					Doc:        cfg.Doc,
 					Loc:        cfg.Loc,
 					NodeLoc:    cfg.NodeLoc,
 					OptionLocs: cfg.OptionLocs,
@@ -794,6 +802,7 @@ func expandTestConfigs(configs []*TestConfig) []*TestConfig {
 					SkipUnless: cfg.SkipUnless,
 					Retry:      cfg.Retry,
 					Tags:       slices.Clone(cfg.Tags),
+					Doc:        cfg.Doc,
 					Loc:        cfg.Loc,
 					NodeLoc:    cfg.NodeLoc,
 					TypeLoc:    cfg.TypeLoc,

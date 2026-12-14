@@ -135,6 +135,46 @@ missing or empty `node:` fails config loading with
 that matches no entry under `nodes:` fails with
 `node "<name>" not found (referenced in step "<name>")`.
 
+### Documenting steps (`doc:`)
+
+Any setup or teardown step, and any test, can carry a `doc:` block. It does
+not change what the step does: it describes the step in the run's artifacts
+manifest, so documentation, such as an installation guide illustrated with the
+run's screenshots, can be built from a run.
+
+```yaml
+setup:
+  - name: boot the installer
+    node: vm
+    doc:
+      id: boot                      # required: names the manifest entry
+      title: Boot the installer     # optional
+      caption: The boot menu        # optional
+      section: Installation         # optional
+    step:
+      type: console
+      options:
+        actions:
+          - wait_for: "Install"
+          - screenshot: boot-menu
+```
+
+- `id` is required and follows the screenshot id rules: letters, digits, `.`,
+  `_` and `-`, starting with a letter or digit. It must be unique across setup,
+  tests and teardown. A step written for several nodes gets `-<node>` added,
+  as screenshot ids do, so `id: boot` on `node: [a, b]` gives `boot-a` and
+  `boot-b`, and those must not clash with any other id either. `manifest.json`
+  is reserved, and an id may not be a screenshot's file name (`boot.png` when a
+  screenshot is `boot`), since each id names a directory beside the
+  screenshots. The id is the exact name of the entry's directory.
+- `title`, `caption` and `section` are optional strings, passed through to the
+  manifest unchanged.
+- Any other key is a configuration error at its line, as with step options.
+
+Every step or test with a `doc:` block gets a manifest entry, even when it
+was skipped, and so does every step or test that saved a file. See
+[CLI: Artifacts](cli.md#artifacts) for the manifest's format.
+
 ### Available Task Types
 
 #### Execute Task (`execute`)
@@ -198,6 +238,56 @@ whole. Omitted or `0`, the wait is unbounded, so a hung command hangs the run.
 [Timeouts and Retries](tests.md#timeouts-and-retries) covers the rest, including
 the note that a timeout bounds only the suite-side wait while the remote process
 may keep running.
+
+##### Collecting files from execute
+
+Commands find an empty directory on their node in `$DART_ARTIFACTS_DIR`.
+Whatever they leave there is copied into the run's
+[artifacts directory](cli.md#artifacts) after the step's last command, and
+listed in the manifest. Files written elsewhere can be named with the
+`artifacts:` option, a list of paths or glob patterns on the node:
+
+```yaml
+- name: run the browser tests
+  node: runner
+  doc: {id: e2e, title: End-to-end tests}
+  step:
+    type: execute
+    options:
+      command: npx playwright test --output "$DART_ARTIFACTS_DIR"
+      artifacts:
+        - /var/log/app/*.log
+```
+
+- Files from `$DART_ARTIFACTS_DIR` keep their path inside it, subdirectories
+  included; files matched by `artifacts:` are stored by their base name. Both
+  go in `<artifacts dir>/<entry>/`, where `<entry>` is the step's doc id, or,
+  without a `doc:` block, its name as a slug with its position in the run
+  (`run-the-browser-tests-4`). Two files with the same name are an error.
+- All of a step's commands share one directory. Files are collected even when
+  a command fails, since they often explain the failure; the step still fails.
+- A pattern that matches no file fails the step, after everything else has
+  been collected: the files in `$DART_ARTIFACTS_DIR` and those of every pattern
+  that did match. The error names every pattern that matched nothing. On a `local`
+  node patterns use Go's `filepath.Glob`; on other nodes the node's shell
+  expands them, so they are not quoted. Only regular files are collected:
+  symbolic links and directories are skipped.
+- The directory is removed after collection, whatever happened. On a `local`
+  node it is a temporary directory on the host. On other nodes it is
+  `/tmp/dart-artifacts-<random>`, made with mode `0700` by the command's own
+  shell prefix, so it belongs to the user the commands run as and needs no
+  permission change. If it cannot be made, the command does not run and the
+  step fails with `cannot create a temporary artifacts directory on node <node>`.
+- `DART_ARTIFACTS_DIR` is set by a shell prefix, as `workdir` is, so the node
+  needs a POSIX shell. Other nodes also need `mkdir`, `find` and `rm`; files
+  are read through LXD's file API on `lxd` and `lxd-vm` nodes, and as `base64`
+  output over the node's shell on others (see
+  [Node Types](node-types.md#collecting-artifacts-from-nodes)).
+- On nodes other than `local`, a step that leaves no files costs one extra
+  command, which lists the directory and removes it. A step that leaves files
+  also reads each one (through the node's shell, except on LXD nodes) and
+  removes the directory afterwards; each `artifacts:` pattern is one more
+  command.
 
 #### APT Package Management (`apt`)
 Install Debian and Ubuntu packages on the target node, refreshing the package
