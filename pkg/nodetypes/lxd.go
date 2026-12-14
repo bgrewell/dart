@@ -420,7 +420,34 @@ func NewLxdNode(name string, opts ifaces.NodeOptions, suiteDir string) (node ifa
 // and profiles on that one server, so a node cannot select a different one:
 // the instance would be created somewhere those resources do not exist. Node
 // options that select a server are rejected rather than ignored.
-func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOptions, suiteDir string) (node ifaces.Node, err error) {
+//
+// A node without its own project: uses the suite's lxd: project:, or the
+// default project when the suite names none.
+func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOptions, suiteDir string) (ifaces.Node, error) {
+	node, err := newLxdNodeOnPlatform(wrapper, name, opts, suiteDir)
+	if err != nil {
+		return nil, err
+	}
+	node.wrapper = wrapper
+	return node, nil
+}
+
+// lxdPlatform is what node construction needs from the suite's LXD
+// connection. *lxd.Wrapper implements it; tests substitute a fake.
+type lxdPlatform interface {
+	GetServer() lxdclient.InstanceServer
+	GetRuntime() platform.Runtime
+	SocketPath() string
+	IsRemote() bool
+	ProjectName() string
+}
+
+var _ lxdPlatform = (*lxd.Wrapper)(nil)
+
+// newLxdNodeOnPlatform builds the node. Nodes are built before the
+// platform's Setup creates the suite project and scopes its server, so the
+// project is taken from the configuration and the client scoped here.
+func newLxdNodeOnPlatform(wrapper lxdPlatform, name string, opts ifaces.NodeOptions, suiteDir string) (node *LxdNode, err error) {
 
 	jsonData, err := json.Marshal(opts)
 	if err != nil {
@@ -450,9 +477,7 @@ func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOp
 	if nodeopts.InstanceType == "" {
 		nodeopts.InstanceType = "container"
 	}
-	if nodeopts.Project == "" {
-		nodeopts.Project = lxd.DefaultProject
-	}
+	nodeopts.Project = effectiveProject(nodeopts.Project, wrapper.ProjectName())
 	if err = nodeopts.validateConsole(); err != nil {
 		return nil, err
 	}
@@ -477,16 +502,16 @@ func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOp
 		nodeopts.Protocol = protocol
 	}
 
-	// Get the server from wrapper and use the project if specified
+	// The wrapper's server is not scoped to the suite project yet; UseProject
+	// only returns a scoped client, so it is safe before the project exists
 	client := wrapper.GetServer()
-	if nodeopts.Project != lxd.DefaultProject {
+	if nodeopts.Project != lxd.DefaultProject && client != nil {
 		client = client.UseProject(nodeopts.Project)
 	}
 
 	return &LxdNode{
 		name:     name,
 		options:  nodeopts,
-		wrapper:  wrapper,
 		client:   client,
 		suiteDir: suiteDir,
 		console:  newLxdConsole(nodeopts, instanceNameFor(name, nodeopts), wrapper.SocketPath(), os.Geteuid(), pathExists),
@@ -502,6 +527,19 @@ func (d *LxdNode) instanceName() string {
 }
 
 // instanceNameFor is instanceName for a node not yet constructed.
+// effectiveProject picks a node's project: its own project: wins, then the
+// suite's lxd: project:, then the default project.
+func effectiveProject(nodeProject, suiteProject string) string {
+	switch {
+	case nodeProject != "":
+		return nodeProject
+	case suiteProject != "":
+		return suiteProject
+	default:
+		return lxd.DefaultProject
+	}
+}
+
 func instanceNameFor(nodeName string, opts LxdNodeOpts) string {
 	if opts.InstanceName != "" {
 		return opts.InstanceName

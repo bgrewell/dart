@@ -146,3 +146,126 @@ tests:
 	assert.Equal(t, 6, cfg.Tests[0].Loc.Line)
 	assert.Equal(t, cfgFile, cfg.Tests[0].Loc.File)
 }
+
+func TestValidationLxdProjectNetworks(t *testing.T) {
+	const nodes = `
+nodes:
+  - name: c1
+    type: lxd
+    options:
+      image: ubuntu:24.04
+`
+	tests := []struct {
+		name    string
+		lxd     string
+		wantErr bool
+	}{
+		{
+			// DART defaults the feature to "false" for a suite with networks
+			name: "networks feature not set",
+			lxd: `
+lxd:
+  project:
+    name: p
+  networks:
+    - name: net1
+      subnet: 10.0.0.0/24
+      gateway: 10.0.0.1
+`,
+		},
+		{
+			name: "networks feature explicitly on",
+			lxd: `
+lxd:
+  project:
+    name: p
+    config:
+      features.networks: "true"
+  networks:
+    - name: net1
+      subnet: 10.0.0.0/24
+      gateway: 10.0.0.1
+`,
+			wantErr: true,
+		},
+		{
+			name: "networks feature off",
+			lxd: `
+lxd:
+  project:
+    name: p
+    config:
+      features.networks: "false"
+  networks:
+    - name: net1
+      subnet: 10.0.0.0/24
+      gateway: 10.0.0.1
+`,
+		},
+		{
+			name: "project without networks",
+			lxd: `
+lxd:
+  project:
+    name: p
+`,
+		},
+		{
+			name: "networks without project",
+			lxd: `
+lxd:
+  networks:
+    - name: net1
+      subnet: 10.0.0.0/24
+      gateway: 10.0.0.1
+`,
+		},
+		{name: "no lxd block"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseConfiguration([]byte("suite: s\n"+tt.lxd+nodes), ".")
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			var cfgErr *ConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Contains(t, err.Error(), `lxd network "net1" is a bridge, but project "p" sets features.networks: "true"`)
+			assert.Contains(t, err.Error(), `Remove the setting or set it to "false"`)
+		})
+	}
+}
+
+func TestValidationLxdProjectNetworksLocation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "suite.yaml")
+	data := `suite: s
+lxd:
+  project:
+    name: p
+    config:
+      features.networks: "true"
+  networks:
+    - name: first
+      subnet: 10.0.0.0/24
+      gateway: 10.0.0.1
+    - name: second
+      subnet: 10.1.0.0/24
+      gateway: 10.1.0.1
+nodes:
+  - name: c1
+    type: lxd
+    options:
+      image: ubuntu:24.04
+`
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+	_, err := LoadConfiguration(path)
+	require.Error(t, err)
+	var cfgErr *ConfigError
+	require.ErrorAs(t, err, &cfgErr)
+	assert.Contains(t, cfgErr.Message, `"first"`)
+	assert.Equal(t, path, cfgErr.Location.File)
+	assert.Equal(t, 8, cfgErr.Location.Line, "points at the first network entry")
+}

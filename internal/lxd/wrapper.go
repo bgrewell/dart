@@ -3,6 +3,7 @@ package lxd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -152,6 +153,16 @@ func (w *Wrapper) Name() string {
 	return "lxd"
 }
 
+// ProjectName returns the project named by the suite's lxd: project:
+// block, or "" when there is none. It comes from the configuration, so it is
+// known before Setup creates the project and scopes the server to it.
+func (w *Wrapper) ProjectName() string {
+	if w == nil || w.cfg == nil || w.cfg.Project == nil {
+		return ""
+	}
+	return w.cfg.Project.Name
+}
+
 // GetServer returns the underlying LXD instance server
 func (w *Wrapper) GetServer() lxd.InstanceServer {
 	return w.server
@@ -174,13 +185,35 @@ func (w *Wrapper) GetRuntime() platform.Runtime {
 	return w.runtime
 }
 
-// Setup configures the LXD wrapper by creating networks and profiles
-func (w *Wrapper) Setup() error {
+// Setup creates the suite's project, networks and profiles, in that order.
+// If any step fails, everything this call already created is removed again
+// in reverse order before the error is returned: the controller tears down
+// only platforms whose setup succeeded, so a failed setup would otherwise
+// leave a project behind, and a retry would then fail on it.
+func (w *Wrapper) Setup() (err error) {
 	if w.cfg == nil {
 		return nil
 	}
 
 	ctx := context.Background()
+	unscoped := w.server
+	var undo []func() error
+	defer func() {
+		if err == nil {
+			return
+		}
+		var rollbackErrs []error
+		for i := len(undo) - 1; i >= 0; i-- {
+			if uerr := undo[i](); uerr != nil && !IsNotFound(uerr) {
+				rollbackErrs = append(rollbackErrs, uerr)
+			}
+		}
+		w.server = unscoped
+		w.projectName = ""
+		if len(rollbackErrs) > 0 {
+			err = fmt.Errorf("%w (cleanup after the failure also failed: %w)", err, errors.Join(rollbackErrs...))
+		}
+	}()
 
 	// Create the project if configured
 	if w.cfg.Project != nil {
@@ -190,9 +223,13 @@ func (w *Wrapper) Setup() error {
 		}
 
 		// Create the project
-		if err := CreateProject(ctx, w.server, projectName, w.cfg.Project.Config, w.cfg.Project.Description); err != nil {
+		projectConfig := suiteProjectConfig(w.cfg.Project.Config, len(w.cfg.Networks) > 0)
+		if err := CreateProject(ctx, w.server, projectName, projectConfig, w.cfg.Project.Description); err != nil {
 			return fmt.Errorf("failed to create project %s: %w", projectName, err)
 		}
+		undo = append(undo, func() error {
+			return DeleteProject(ctx, unscoped.UseProject(DefaultProject), projectName)
+		})
 
 		// Ensure the default profile exists in the project
 		if err := EnsureDefaultProfile(ctx, w.server, projectName); err != nil {
@@ -212,6 +249,8 @@ func (w *Wrapper) Setup() error {
 		if err := w.CreateNetwork(net.Name, net.Subnet, net.Gateway, nat); err != nil {
 			return err
 		}
+		name := net.Name
+		undo = append(undo, func() error { return w.RemoveNetwork(name) })
 	}
 
 	// Create the profiles
@@ -220,6 +259,8 @@ func (w *Wrapper) Setup() error {
 		if err := CreateProfile(ctx, w.server, profile); err != nil {
 			return err
 		}
+		name := profile.Name
+		undo = append(undo, func() error { return DeleteProfile(ctx, w.server, name) })
 	}
 
 	return nil

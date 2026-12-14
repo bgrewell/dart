@@ -26,6 +26,23 @@ func GetProject(ctx context.Context, server lxd.InstanceServer, name string) (*a
 	return project, etag, nil
 }
 
+// suiteProjectConfig returns a copy of a suite's project config with
+// features.networks defaulted to "false" when the suite declares networks.
+// DART creates its networks as bridges, and LXD accepts only OVN networks in
+// a project that has its own networks, so "true" cannot work there; with
+// "false" the bridges are created in the default project and shared. Keys
+// the suite sets are kept, and the other defaults are left to CreateProject.
+func suiteProjectConfig(config map[string]string, hasNetworks bool) map[string]string {
+	out := make(map[string]string, len(config)+1)
+	for k, v := range config {
+		out[k] = v
+	}
+	if _, ok := out["features.networks"]; !ok && hasNetworks {
+		out["features.networks"] = "false"
+	}
+	return out
+}
+
 // CreateProject creates a new project with the given name and configuration
 func CreateProject(ctx context.Context, server lxd.InstanceServer, name string, config map[string]string, description string) error {
 	if config == nil {
@@ -140,18 +157,83 @@ func CopyProfileToProject(ctx context.Context, server lxd.InstanceServer, source
 	return nil
 }
 
-// EnsureDefaultProfile ensures that the default profile exists in a project
-// If it doesn't exist, it copies it from the default project
+// EnsureDefaultProfile makes sure a project's default profile can create
+// instances. A project with features.profiles=true gets its own default
+// profile: LXD creates it empty, with no root disk, so every instance would
+// fail with "No root disk device found". When the profile is missing or
+// empty, it is filled from the default project's default profile. A default
+// profile that already has devices or config was set up deliberately and is
+// left alone.
 func EnsureDefaultProfile(ctx context.Context, server lxd.InstanceServer, projectName string) error {
 	projectServer := server.UseProject(projectName)
 
-	// Check if default profile exists
-	_, _, err := projectServer.GetProfile(DefaultProject)
-	if err == nil {
-		// Profile already exists
+	current, etag, err := projectServer.GetProfile(DefaultProject)
+	exists := err == nil
+	if exists && (len(current.Devices) > 0 || len(current.Config) > 0) {
 		return nil
 	}
 
-	// Profile doesn't exist, copy it from the default project
-	return CopyProfileToProject(ctx, server, DefaultProject, projectName, DefaultProject)
+	source, _, err := server.UseProject(DefaultProject).GetProfile(DefaultProject)
+	if err != nil {
+		return fmt.Errorf("failed to get profile %s from project %s: %w", DefaultProject, DefaultProject, err)
+	}
+	ownNetworks, err := projectHasOwnNetworks(server, projectName)
+	if err != nil {
+		return err
+	}
+	put := api.ProfilePut{
+		Description: source.Description,
+		Config:      source.Config,
+		Devices:     profileDevicesForProject(source.Devices, ownNetworks),
+	}
+
+	if !exists {
+		if err := projectServer.CreateProfile(api.ProfilesPost{Name: DefaultProject, ProfilePut: put}); err != nil {
+			return fmt.Errorf("failed to create profile %s in project %s: %w", DefaultProject, projectName, err)
+		}
+		return nil
+	}
+	if current.Description != "" {
+		put.Description = current.Description
+	}
+	op, err := projectServer.UpdateProfile(DefaultProject, put, etag)
+	if err == nil {
+		err = op.Wait()
+	}
+	if err != nil {
+		return fmt.Errorf("failed to populate profile %s in project %s: %w", DefaultProject, projectName, err)
+	}
+	return nil
+}
+
+// projectHasOwnNetworks reports whether a project has features.networks
+// enabled, so that networks are looked up in the project rather than in the
+// default project.
+func projectHasOwnNetworks(server lxd.InstanceServer, projectName string) (bool, error) {
+	project, _, err := server.UseProject(DefaultProject).GetProject(projectName)
+	if err != nil {
+		return false, fmt.Errorf("failed to get project %s: %w", projectName, err)
+	}
+	return project.Config["features.networks"] == "true", nil
+}
+
+// profileDevicesForProject copies profile devices for use in another
+// project. In a project with its own networks, a nic device whose network:
+// names one of the default project's networks is left out: the name does
+// not resolve there, and LXD allows only OVN networks in such projects, so
+// the profile could not be saved. Nodes attach their NICs through their
+// networks: option instead.
+func profileDevicesForProject(devices map[string]map[string]string, ownNetworks bool) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(devices))
+	for name, dev := range devices {
+		if ownNetworks && dev["type"] == "nic" && dev["network"] != "" {
+			continue
+		}
+		copied := make(map[string]string, len(dev))
+		for k, v := range dev {
+			copied[k] = v
+		}
+		out[name] = copied
+	}
+	return out
 }
