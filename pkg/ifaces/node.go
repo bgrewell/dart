@@ -93,6 +93,45 @@ type Snapshotter interface {
 	DeleteSnapshot(name string) error
 }
 
+// SnapshotLister is implemented by node types that can list their target's
+// snapshots, so a caller can tell whether a name is already taken.
+type SnapshotLister interface {
+	// Snapshots returns the names of the target's snapshots.
+	Snapshots() ([]string, error)
+}
+
+// ResumeOptions says what Resumer.Resume restores.
+type ResumeOptions struct {
+	// Snapshot is the checkpoint's snapshot name.
+	Snapshot string
+	// Stateful restores the snapshot's saved memory too.
+	Stateful bool
+	// LaterCheckpoints are the names of the suite's checkpoints after this
+	// one in setup order. Snapshots with these names that are newer than
+	// Snapshot describe a run being discarded, and may be deleted so the
+	// restore can proceed; no other snapshot is ever deleted.
+	LaterCheckpoints []string
+	// Note reports what Resume does beyond the restore, such as deleting
+	// a later checkpoint. Nil discards the messages.
+	Note func(message string)
+}
+
+// Resumer is implemented by node types that can take over a target left by
+// an earlier run instead of creating one, rolling it back to a snapshot.
+// It is what --resume calls in place of Setup.
+type Resumer interface {
+	// ResumeCheck makes every check Resume would make, changing nothing:
+	// the target exists, the snapshot exists, nothing stands in the way of
+	// restoring it, and the host can serve the node. A run checks every
+	// node this way before resuming any, so a failure on one node never
+	// leaves another rolled back.
+	ResumeCheck(opts ResumeOptions) error
+	// Resume finds the existing target, restores the snapshot, starts the
+	// target if it is stopped and blocks until it accepts commands. It
+	// never creates a target.
+	Resume(opts ResumeOptions) error
+}
+
 // Rebooter is implemented by node types that can restart their target and
 // block until it accepts commands again. With force set the restart models
 // a power cut (no clean shutdown). readyCommand overrides the node's

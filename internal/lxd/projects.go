@@ -27,17 +27,20 @@ func GetProject(ctx context.Context, server lxd.InstanceServer, name string) (*a
 }
 
 // suiteProjectConfig returns a copy of a suite's project config with
-// features.networks defaulted to "false" when the suite declares networks.
-// DART creates its networks as bridges, and LXD accepts only OVN networks in
-// a project that has its own networks, so "true" cannot work there; with
-// "false" the bridges are created in the default project and shared. Keys
-// the suite sets are kept, and the other defaults are left to CreateProject.
-func suiteProjectConfig(config map[string]string, hasNetworks bool) map[string]string {
+// features.networks defaulted to "false". DART creates its networks as
+// bridges, and LXD accepts only OVN networks in a project that has its own
+// networks; with "false" the project uses the default project's networks,
+// so DART's bridges and the host's default bridge (which the default
+// profile's NIC points at) are both usable. "true" is only useful with OVN
+// networks set up outside DART, so it is kept only when the suite sets it.
+// Keys the suite sets are kept, and the other defaults are left to
+// CreateProject.
+func suiteProjectConfig(config map[string]string) map[string]string {
 	out := make(map[string]string, len(config)+1)
 	for k, v := range config {
 		out[k] = v
 	}
-	if _, ok := out["features.networks"]; !ok && hasNetworks {
+	if _, ok := out["features.networks"]; !ok {
 		out["features.networks"] = "false"
 	}
 	return out

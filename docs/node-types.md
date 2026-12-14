@@ -1095,6 +1095,62 @@ and are not the same as the `boot_wait` values above.
 
 Local and SSH nodes have no readiness wait; their `Setup` is a no-op.
 
+### Resuming from a Checkpoint
+
+On a run started with [`--resume <name>`](cli.md#checkpoints-and-resume), each
+`lxd` or `lxd-vm` node covered by the checkpoint is resumed instead of set up.
+First, the checks in steps 1 to 3 below (the instance, the snapshot, and whether
+every newer snapshot is a later checkpoint) and the console's host checks are
+made for every node of the checkpoint, changing nothing. Only when every node
+passes does any node change, so a problem with
+one node never leaves another rolled back or its later checkpoints deleted.
+Then, for each node:
+
+1. **The instance is found**, in the node's project (its `project:`, else the
+   suite's `lxd.project`, else `default`). It is never created. If it doesn't
+   exist, the run fails with `instance "<name>" not found in project "<project>":
+   run once without --resume (with --cleanup none) to create it`.
+2. **The snapshot is checked.** If the instance has no snapshot with the
+   checkpoint's name, the error lists the snapshots it has.
+3. **Later checkpoints are deleted.** Some storage drivers (zfs) refuse to
+   restore a snapshot that has newer snapshots. So if the instance has snapshots
+   taken after the checkpoint, and every one of them is a checkpoint of this
+   suite that comes later in `setup:`, they are deleted first: they belong to the
+   run that resuming discards, and later checkpoints are taken again as setup
+   continues. DART prints `<node>: deleting later checkpoint <name>` for each.
+   If any newer snapshot is anything else, such as one taken by hand, nothing is
+   deleted and the resume fails with an error naming it; DART never deletes
+   snapshots it didn't take. This happens on every storage driver, so a suite
+   behaves the same everywhere.
+4. **The snapshot is restored**, statefully when the checkpoint step set
+   `stateful: true`. LXD stops a running instance to restore it. If the restore
+   fails and the instance was running, DART starts it again before reporting the
+   error.
+5. **The console is reattached.** With `console: {qmp: true}`, the QMP argument
+   is added to `raw.qemu` if the restored config lacks it, for example because
+   the snapshot predates turning the console on. LXD only allows changing
+   `raw.qemu` while the instance is stopped, so a running instance is stopped
+   first. After a stateful restore that loses the restored memory, because QEMU
+   reads its arguments only when it starts. The host checks the console needs
+   (sudo, socat) run before anything changes, as on setup.
+6. **The instance is started** if it's stopped.
+7. **DART waits for readiness** as [setup does](#node-readiness), with the
+   node's `boot_wait` timeout, interval and `ready_command`, but without the
+   `eject_on_poweroff` phase. A restored install has already booted from its
+   disk, so it never powers off for its media to be ejected, and waiting for
+   that would only time out.
+
+What is **not** reconciled: the instance runs with the config and devices the
+snapshot holds. Changes to the node's YAML since the checkpoint, such as its
+image, `config:`, `devices:`, `networks:` or `profiles:`, don't apply to a resumed
+node. The console's `raw.qemu` argument above is the only exception. To pick up
+such a change, run the suite without `--resume` (with `--cleanup none`) to take
+a new checkpoint.
+
+Nodes not covered by the checkpoint are recreated from scratch on a resumed
+run, after every checkpoint node has passed its check. Resume is supported only for LXD nodes and LXD platform resources: a suite
+with a `docker:` block can't be resumed.
+
 ### LXD/Incus Auto-Detection
 
 DART automatically detects whether the host system has LXD or Incus installed and configures the appropriate socket path. This allows test configurations to be portable across systems without modification.
@@ -1187,8 +1243,8 @@ LXD projects provide resource isolation and organization within LXD. DART suppor
 **Benefits of Using Projects:**
 - **Resource Isolation**: Separate test environments without conflicts
 - **Organization**: Group related resources together
-- **Scoped Cleanup**: Teardown removes the profiles and networks DART created for the project, then the project itself
-- **Multi-tenancy**: Run multiple test suites in parallel
+- **Scoped Cleanup**: Teardown removes the profiles and networks DART created for the project, then the project itself. A run resumed from a checkpoint adopts a project an earlier run left behind and, under the default `--cleanup created`, keeps it (see [Cleanup](cli.md#cleanup)); `--teardown-only` removes it
+- **Multi-tenancy**: Run multiple test suites in parallel. Projects share the default project's networks by default, so parallel suites need distinct instance names or their own `lxd.networks`; see [Checkpoints and Resume](cli.md#checkpoints-and-resume)
 
 Note: the `lxd:` platform block connects over a local Unix socket only. Projects,
 networks, and profiles cannot be created on a remote LXD server, and adding this
@@ -1205,7 +1261,7 @@ lxd:
     config:                          # optional; defaults shown
       features.images: "true"
       features.profiles: "true"
-      # "false" by default when lxd.networks is set, "true" otherwise
+      # "false" unless set here; "true" is only for OVN networks made outside DART
       features.networks: "false"
       features.storage.volumes: "true"
 
@@ -1216,6 +1272,7 @@ lxd:
       subnet: 10.100.0.0/24   # required; must be valid CIDR notation
       gateway: 10.100.0.1     # required; must be a valid IP address
       nat: true               # optional; defaults to true when omitted
+      ipv6: none              # optional; none (default), auto, or e.g. fd42::1/64
 
   # Profiles are created within the project. The project's default profile
   # is filled in from the default project's (see below)
@@ -1254,7 +1311,7 @@ nodes:
   requirements, injected only when absent from `config`, so omitting `config:`
   entirely produces an identical project. `features.images`, `features.profiles`
   and `features.storage.volumes` default to `"true"`. `features.networks` defaults
-  to `"false"` when the suite declares `lxd.networks` and to `"true"` otherwise.
+  to `"false"` (see below).
   Values are plain strings and must be quoted in YAML.
 - Any value supplied for one of those keys is passed through unchanged — setting
   `features.networks: "false"`, for example, makes the project inherit that resource
@@ -1264,19 +1321,25 @@ nodes:
 - **Networks and `features.networks`.** DART creates every `lxd.networks` entry as
   a bridge, and LXD accepts only OVN networks in a project with `features.networks`
   enabled. It rejects a bridge there with
-  `Network type does not support non-default projects`. So when the suite declares
-  `lxd.networks`, DART turns the feature off unless `lxd.project.config` sets it.
-  The bridges are then created in the `default` project, the suite project's
-  instances can attach to them, and teardown still deletes them. Setting
+  `Network type does not support non-default projects`. So DART turns the feature
+  off for every suite project unless `lxd.project.config` sets it. The project then
+  uses the `default` project's networks: `lxd.networks` bridges are created there,
+  the suite project's instances can attach to them, and teardown still deletes
+  them. The host's default bridge (usually `lxdbr0`) stays usable too, so the
+  default profile's NIC works for nodes that join no suite network. Setting
   `features.networks: "true"` together with `lxd.networks` is rejected when the
   suite loads, with an error pointing at the first network. `"true"` is useful
   only without `lxd.networks`, with OVN networks that exist outside DART.
+  **Behaviour change:** this default used to apply only to suites that declare
+  `lxd.networks`. A suite project without them got `"true"`, its own empty set of
+  networks, and a default profile without a NIC, so its instances booted with only
+  `lo`.
 - **The project's default profile.** With `features.profiles` on (the default), LXD
   gives the new project its own `default` profile, created empty, with no root
   disk. DART fills an empty default profile with the default project's default
-  profile: its config and devices. With `features.networks` on, a `nic` device
-  whose `network:` names a default-project network is left out, because that
-  network does not exist in the project. Nodes attach their NICs through their
+  profile: its config and devices. With `features.networks: "true"` (only when the
+  suite sets it), a `nic` device whose `network:` names a default-project network
+  is left out, because that network does not exist in the project. Nodes attach their NICs through their
   `networks:` option. A default profile that already has devices or config is left
   unchanged.
 

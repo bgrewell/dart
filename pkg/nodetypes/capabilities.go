@@ -24,6 +24,9 @@ const (
 	// A node of such a type has a usable console only when its options
 	// turn it on; see ConsoleOptedIn.
 	CapabilityConsole Capability = "console"
+	// CapabilityResume marks types that implement ifaces.Resumer, which
+	// --resume needs on every node of the checkpoint it resumes from.
+	CapabilityResume Capability = "resume"
 )
 
 // nodeCapabilities records which node types implement which capability.
@@ -42,6 +45,9 @@ var nodeCapabilities = map[Capability]map[string]bool{
 		"docker": true, "lxd": true, "lxd-vm": true,
 	},
 	CapabilityConsole: {
+		"lxd": true, "lxd-vm": true,
+	},
+	CapabilityResume: {
 		"lxd": true, "lxd-vm": true,
 	},
 }
@@ -133,7 +139,7 @@ func (c *checkNodeRebootSnapshot) RestoreSnapshot(name string, stateful bool) er
 func (c *checkNodeRebootSnapshot) DeleteSnapshot(name string) error { return nil }
 
 // checkNodeConsole stands in for an lxd node, which has every capability
-// above and a console that its options may turn on.
+// above, a console that its options may turn on, and resume.
 type checkNodeConsole struct {
 	checkNodeRebootSnapshot
 	enabled  bool
@@ -143,6 +149,10 @@ type checkNodeConsole struct {
 func (c *checkNodeConsole) ConsoleEnabled() bool { return c.enabled }
 
 func (c *checkNodeConsole) ConsoleRedactor() *console.Redactor { return &c.redactor }
+
+func (c *checkNodeConsole) Resume(ifaces.ResumeOptions) error { return nil }
+
+func (c *checkNodeConsole) ResumeCheck(ifaces.ResumeOptions) error { return nil }
 
 func (c *checkNodeConsole) OpenConsole() (ifaces.ConsoleSession, error) {
 	return nil, errors.New("the console is not available under --check")

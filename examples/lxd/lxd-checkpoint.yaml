@@ -1,0 +1,88 @@
+---
+# LXD Checkpoint and Resume Example
+# Setup that takes a long time, such as installing an OS from an ISO, only
+# needs to run once. A checkpoint step snapshots its nodes; a later run
+# started with --resume restores that snapshot and carries on from the step
+# after the checkpoint.
+#
+# The workflow is three commands:
+#
+#   # 1. A fresh run that keeps its nodes, with the checkpoint snapshots
+#   dart -c examples/lxd/lxd-checkpoint.yaml --cleanup none
+#
+#   # 2. Any number of runs that restore the checkpoint and skip the setup
+#   #    before it (add --cleanup none to keep the nodes for another resume)
+#   dart -c examples/lxd/lxd-checkpoint.yaml --resume base-ready --cleanup none
+#
+#   # 3. Remove everything the suite configures when done
+#   dart -c examples/lxd/lxd-checkpoint.yaml --teardown-only
+#
+# Prerequisites:
+#   - LXD must be installed and running on the host
+#   - For the VM: hardware virtualization (lxc info | grep -i vm)
+
+suite: LXD Checkpoint Example
+
+lxd:
+  # Resumed runs adopt the project an earlier run left behind
+  project:
+    name: dart-checkpoint
+    description: DART checkpoint and resume example
+
+nodes:
+  - name: cp-container
+    type: lxd
+    options:
+      image: ubuntu:24.04
+
+  - name: cp-vm
+    type: lxd-vm
+    options:
+      image: ubuntu:24.04
+      boot_wait:
+        timeout: 300
+        interval: 5
+
+setup:
+  # Stands in for the slow part of setup. A resumed run skips it.
+  - name: Write the base marker
+    node: [cp-container, cp-vm]
+    step:
+      type: execute
+      options:
+        command: echo base > /root/base-marker
+
+  # Snapshots both nodes under "base-ready". Run again, it replaces the
+  # snapshots it took before.
+  - name: Checkpoint after base setup
+    node: [cp-container, cp-vm]
+    step:
+      type: checkpoint
+      options:
+        name: base-ready
+
+  # Runs on every run, resumed or not
+  - name: Write the run marker
+    node: [cp-container, cp-vm]
+    step:
+      type: execute
+      options:
+        command: date +%s > /root/run-marker
+
+tests:
+  - name: Base marker survives the checkpoint
+    node: [cp-container, cp-vm]
+    type: execute
+    options:
+      command: cat /root/base-marker
+      evaluate:
+        exit_code: 0
+        match: base
+
+  - name: Run marker written after the checkpoint
+    node: [cp-container, cp-vm]
+    type: execute
+    options:
+      command: test -s /root/run-marker
+      evaluate:
+        exit_code: 0

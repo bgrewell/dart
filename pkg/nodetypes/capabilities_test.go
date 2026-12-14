@@ -23,6 +23,9 @@ func capabilitiesOf(node interface{}) map[Capability]bool {
 	if _, ok := node.(ifaces.ConsoleCapable); ok {
 		found[CapabilityConsole] = true
 	}
+	if _, ok := node.(ifaces.Resumer); ok {
+		found[CapabilityResume] = true
+	}
 	return found
 }
 
@@ -44,7 +47,7 @@ func TestCapabilityTableMatchesNodeTypes(t *testing.T) {
 
 	for nodeType, node := range real {
 		actual := capabilitiesOf(node)
-		for _, capability := range []Capability{CapabilityReboot, CapabilitySnapshot, CapabilityNetworkInspector, CapabilityConsole} {
+		for _, capability := range []Capability{CapabilityReboot, CapabilitySnapshot, CapabilityNetworkInspector, CapabilityConsole, CapabilityResume} {
 			assert.Equal(t, actual[capability], Supports(nodeType, capability),
 				"table and implementation disagree: %s / %s", nodeType, capability)
 		}
@@ -66,7 +69,7 @@ func TestCheckNodeMirrorsRealCapabilities(t *testing.T) {
 		stand := NewCheckNode(nodeType, nil)
 		actual := capabilitiesOf(stand)
 
-		for _, capability := range []Capability{CapabilityReboot, CapabilitySnapshot, CapabilityConsole} {
+		for _, capability := range []Capability{CapabilityReboot, CapabilitySnapshot, CapabilityConsole, CapabilityResume} {
 			assert.Equal(t, Supports(nodeType, capability), actual[capability],
 				"stand-in for %s: %s", nodeType, capability)
 		}
@@ -85,6 +88,7 @@ func TestSupportingTypesIsSortedAndComplete(t *testing.T) {
 	assert.Equal(t, "lxd, lxd-vm, ssh", SupportingTypes(CapabilityReboot))
 	assert.Equal(t, "lxd, lxd-vm", SupportingTypes(CapabilitySnapshot))
 	assert.Equal(t, "lxd, lxd-vm", SupportingTypes(CapabilityConsole))
+	assert.Equal(t, "lxd, lxd-vm", SupportingTypes(CapabilityResume))
 }
 
 // The console is opt-in per node, so the stand-in must reflect the node's

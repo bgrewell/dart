@@ -671,7 +671,7 @@ func (d *LxdNode) Setup() error {
 		return helpers.WrapError(fmt.Sprintf("error starting instance: %v", err))
 	}
 
-	return d.waitForReady()
+	return d.waitForReady(true)
 }
 
 var _ ifaces.NetworkInspector = &LxdNode{}
@@ -836,7 +836,11 @@ func (d *LxdNode) Reboot(force bool, readyCommand string, timeout time.Duration)
 // the default readiness check is replaced by a poll of the configured command, which is
 // what an instance installing from an ISO needs: it is unreachable while the installer
 // runs and only answers once it has rebooted from disk.
-func (d *LxdNode) waitForReady() error {
+//
+// withEject runs the eject_on_poweroff phase first, when the node configures one. Only
+// a newly created instance is installing; an instance resumed from a snapshot already
+// booted from its disk, so it would never power off and the wait would time out.
+func (d *LxdNode) waitForReady(withEject bool) error {
 	ctx := context.Background()
 
 	if d.options.BootWait != nil {
@@ -845,7 +849,7 @@ func (d *LxdNode) waitForReady() error {
 		}
 		// An unattended install that ends with poweroff signals that its
 		// media should be ejected before the first boot from disk
-		if len(d.options.BootWait.EjectOnPoweroff) > 0 {
+		if withEject && len(d.options.BootWait.EjectOnPoweroff) > 0 {
 			if err := d.ejectAfterPoweroff(ctx); err != nil {
 				return err
 			}

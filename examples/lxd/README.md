@@ -126,6 +126,21 @@ names anything missing. Screenshots are saved under
 `./dart-artifacts/<suite-slug>-<UTC timestamp>/`. See
 [Console access](../../docs/node-types.md#console-access) for the details.
 
+### lxd-checkpoint.yaml - Checkpoint and Resume Example
+
+Demonstrates skipping slow setup on later runs:
+- A `checkpoint` setup step snapshots a container and a VM
+- `--resume` restores the snapshot and skips every setup step up to it
+- `--cleanup none` keeps the nodes, and their snapshots, between runs
+
+```bash
+dart -c examples/lxd/lxd-checkpoint.yaml --cleanup none            # full run, keep the nodes
+dart -c examples/lxd/lxd-checkpoint.yaml --resume base-ready       # start from the checkpoint
+dart -c examples/lxd/lxd-checkpoint.yaml --teardown-only           # remove everything
+```
+
+See [Checkpoints and Resume](../../docs/cli.md#checkpoints-and-resume).
+
 ### lxd-remote.yaml - Remote LXD Server Example
 
 Demonstrates connecting to remote LXD servers using modern trust token authentication or traditional certificate-based authentication:
