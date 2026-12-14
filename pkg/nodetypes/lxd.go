@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/bgrewell/dart/internal/config"
+	"github.com/bgrewell/dart/internal/console"
 	"github.com/bgrewell/dart/internal/execution"
 	"github.com/bgrewell/dart/internal/helpers"
 	"github.com/bgrewell/dart/internal/lxc"
@@ -90,6 +92,9 @@ type LxdNodeOpts struct {
 	// name. Defaults to the node name, which is what makes a suite's
 	// instances findable by the name the YAML uses.
 	InstanceName string `yaml:"instance_name,omitempty" json:"instance_name"`
+	// Console turns on keyboard, screen and screenshot access to a virtual
+	// machine's console for the console step and test.
+	Console *LxdConsoleOpts `yaml:"console,omitempty" json:"console"`
 }
 
 // connectionOptions lists the node-level options that select which server the
@@ -178,6 +183,20 @@ func optionValueToString(value interface{}) string {
 	}
 }
 
+// buildInstanceConfig converts the configured instance keys into the
+// strings LXD expects. With the console on, the QMP socket argument is
+// appended to any raw.qemu the suite already sets.
+func buildInstanceConfig(configured map[string]interface{}, qmp *lxdConsole) map[string]string {
+	built := make(map[string]string, len(configured)+1)
+	for key, value := range configured {
+		built[key] = optionValueToString(value)
+	}
+	if qmp != nil {
+		built["raw.qemu"] = mergeRawQemu(built["raw.qemu"], qmp.rawQemuArg())
+	}
+	return built
+}
+
 // buildDevices converts the configured devices into the string map that LXD expects.
 // Relative disk sources are resolved against the working directory so that test files
 // can reference build artifacts by their path in the repository. Sources are paths on
@@ -239,6 +258,9 @@ func NewLxdNode(name string, opts ifaces.NodeOptions, suiteDir string) (node ifa
 	}
 	if nodeopts.Project == "" {
 		nodeopts.Project = lxd.DefaultProject
+	}
+	if err = nodeopts.validateConsole(); err != nil {
+		return nil, err
 	}
 
 	// Detect runtime for local connections (needed for image translation)
@@ -388,6 +410,7 @@ func NewLxdNode(name string, opts ifaces.NodeOptions, suiteDir string) (node ifa
 		options:  nodeopts,
 		client:   client,
 		suiteDir: suiteDir,
+		console:  newLxdConsole(nodeopts, instanceNameFor(name, nodeopts), nodeopts.Socket, os.Geteuid(), pathExists),
 	}, nil
 
 }
@@ -430,6 +453,12 @@ func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOp
 	if nodeopts.Project == "" {
 		nodeopts.Project = lxd.DefaultProject
 	}
+	if err = nodeopts.validateConsole(); err != nil {
+		return nil, err
+	}
+	if nodeopts.Console.enabled() && wrapper.IsRemote() {
+		return nil, fmt.Errorf("node %q: console.qmp works only with a local LXD server, but the suite's lxd: block connects remotely", name)
+	}
 
 	// Translate image name for Incus if needed (before parsing remote:alias)
 	wrapperRuntime := wrapper.GetRuntime()
@@ -460,6 +489,7 @@ func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOp
 		wrapper:  wrapper,
 		client:   client,
 		suiteDir: suiteDir,
+		console:  newLxdConsole(nodeopts, instanceNameFor(name, nodeopts), wrapper.SocketPath(), os.Geteuid(), pathExists),
 	}, nil
 }
 
@@ -468,10 +498,15 @@ func NewLxdNodeWithWrapper(wrapper *lxd.Wrapper, name string, opts ifaces.NodeOp
 // instance_name overrides it for suites that must match an externally
 // fixed name.
 func (d *LxdNode) instanceName() string {
-	if d.options.InstanceName != "" {
-		return d.options.InstanceName
+	return instanceNameFor(d.name, d.options)
+}
+
+// instanceNameFor is instanceName for a node not yet constructed.
+func instanceNameFor(nodeName string, opts LxdNodeOpts) string {
+	if opts.InstanceName != "" {
+		return opts.InstanceName
 	}
-	return d.name
+	return nodeName
 }
 
 type LxdNode struct {
@@ -481,6 +516,11 @@ type LxdNode struct {
 	wrapper   *lxd.Wrapper
 	options   LxdNodeOpts
 	addresses []string
+	// console is the resolved console configuration, nil when off.
+	console *lxdConsole
+	// redactor holds the sensitive values typed on this node's console for
+	// the whole run
+	redactor console.Redactor
 }
 
 func (d *LxdNode) Setup() error {
@@ -526,11 +566,14 @@ func (d *LxdNode) Setup() error {
 		devices[deviceName] = deviceConfig
 	}
 
-	// Build the instance configuration keys
-	instanceConfig := make(map[string]string, len(d.options.Config))
-	for key, value := range d.options.Config {
-		instanceConfig[key] = optionValueToString(value)
+	// The console needs host access, which is checked before anything is
+	// created
+	if d.console != nil {
+		if err := d.console.preflight(context.Background(), d.name); err != nil {
+			return err
+		}
 	}
+	instanceConfig := buildInstanceConfig(d.options.Config, d.console)
 
 	// Empty instances are created without a source so they boot from their devices
 	source := api.InstanceSource{
@@ -683,6 +726,30 @@ func (d *LxdNode) DeleteSnapshot(name string) error {
 		return err
 	}
 	return nil
+}
+
+var _ ifaces.ConsoleCapable = &LxdNode{}
+
+// ConsoleEnabled reports whether the node's console option is on.
+func (d *LxdNode) ConsoleEnabled() bool {
+	return d.console != nil
+}
+
+// OpenConsole returns a session for the VM's console. Nothing connects
+// until the session is used.
+func (d *LxdNode) OpenConsole() (ifaces.ConsoleSession, error) {
+	if d.console == nil {
+		return nil, fmt.Errorf("node %q does not have the console enabled: add console: {qmp: true} to its options", d.name)
+	}
+	return newConsoleSession(d.console, func(command string) (*execution.ExecutionResult, error) {
+		return d.Execute(command)
+	}), nil
+}
+
+// ConsoleRedactor returns the node's sensitive-value record, shared by every
+// console step and test on the node.
+func (d *LxdNode) ConsoleRedactor() *console.Redactor {
+	return &d.redactor
 }
 
 var _ ifaces.Rebooter = &LxdNode{}

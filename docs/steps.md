@@ -658,6 +658,133 @@ platform and node setup, before the first setup step runs — with
 covers the LXD and SSH readiness behaviour in more detail and notes that `retry:`
 is rejected on `reboot` tests.
 
+#### Console (`console`)
+Drive a virtual machine's text console the way a person at the keyboard would:
+wait for text on the screen, type, press keys and take screenshots. This is how
+a suite gets through an installer or a login prompt before the guest agent can
+run commands. The step fails on the first action that fails, and no later
+action runs.
+
+```yaml
+setup:
+  - name: set the hostname in the installer
+    node: installer-vm
+    step:
+      type: console
+      options:
+        timeout: 120            # default timeout for each wait, in seconds
+        actions:
+          - wait_for_text: "Hostname:"
+            timeout: 600        # this wait only
+          - type: "aether-01\n"
+          - screenshot: setup-hostname
+          - keys: [tab, ret]
+```
+
+The node must be an `lxd-vm` (or `lxd` with `instance_type: virtual-machine`)
+with `console: {qmp: true}` in its options; see
+[LXD console access](node-types.md#console-access). Any other node fails when
+the step is constructed, and `--check` catches it before anything is created:
+
+```text
+node "web" does not support console (supported: lxd, lxd-vm, with console: {qmp: true}) in step "..."
+node "vm" does not have the console enabled in step "...": add console: {qmp: true} to the node's options
+```
+
+Options:
+
+- `actions` (required) — the list described below.
+- `vt` — the virtual terminal that waits and asserts read, 1–63. Default 1,
+  which is what the VGA console shows after boot.
+- `timeout` — seconds a wait may take when it sets no `timeout` of its own.
+  It also bounds each `keys`, `type`, `screenshot` and assert action. Default 60.
+- `poll_interval` — seconds between screen reads while waiting. Default 1.
+- `hold_time_ms` — how long each key or chord is held down, 10–200. Default
+  50. The cap exists because a key held longer than about 250ms starts
+  auto-repeating on the Linux console.
+- `key_delay_ms` — the pause after one key or chord is released and before
+  the next is pressed, 0–5000. Default 0.
+
+Keys are sent with QEMU's `input-send-event`, and DART controls the timing.
+For each key or chord it presses the keys (modifiers first), holds them for
+`hold_time_ms`, releases them in reverse order, then waits `key_delay_ms`.
+A `keys` or `type` action finishes when its last key has been released. If an
+action is interrupted after a press, the keys are still released, so nothing
+is left held down.
+
+Each action is a map with exactly one verb. Any other key is an error naming
+the entry by position (`actions entry 3: unknown key "timout": wait_for_text
+accepts timeout`).
+
+| Action | Value | Extra keys | What it does |
+|---|---|---|---|
+| `wait_for_text` | text | `timeout` | Read the screen every `poll_interval` until the text appears. |
+| `wait_for_regex` | Go regular expression | `timeout` | The same, matching a pattern. Use `(?m)` for `^`/`$` per line. |
+| `assert_text` | text | — | Read the screen once, immediately; fail unless the text is there. For screens that are already stable. |
+| `assert_regex` | Go regular expression | — | Read once, immediately, and match a pattern. |
+| `keys` | list of key names | — | Press each key or chord in turn: `ret`, `esc`, `tab`, `f1`–`f12`, `up`, `pgdn`, `ctrl-alt-delete`, `shift-tab`, `alt-f2`, or any QEMU qcode such as `kp_enter`. Aliases: `enter`/`return`, `escape`, `del`, `ins`, `pageup`, `pagedown`, `bksp`, `space`. |
+| `type` | text | `sensitive` | Type the text on a US keyboard layout. `\n` presses Enter and `\t` presses Tab. |
+| `screenshot` | id | — | Save the display as `<id>.png` in the artifacts directory. |
+| `sleep` | seconds | — | Pause. |
+
+Checking typed input: the guest echoes keystrokes on its own schedule, so a
+`type` or `keys` action can finish a moment before the screen shows the
+result. An `assert_*` right after typing reads the screen too early and can
+see half the text. To check echoed input, use `wait_for_text` or
+`wait_for_regex` with a short `timeout`. It passes as soon as the text
+appears and still fails when it doesn't. Keep `assert_*` for screens that are
+already stable, such as right after a successful wait.
+
+```yaml
+- type: "ubuntu"
+- wait_for_regex: 'login:\s*ubuntu'   # not assert_regex
+  timeout: 10
+```
+
+A wait treats a failed screen read as "not ready yet". A rebooting guest
+looks exactly like that, so a wait can span a reboot. When a wait times out,
+the error includes the last read error and the last screen text:
+
+```text
+action 1: wait for text "login:": not found within 5m0s
+last screen (vt1):
+Ubuntu 24.04.1 LTS vm1 ttyS0
+...
+```
+
+`sensitive: true` keeps a typed value out of every description, progress line
+and error, which reports `type (sensitive)` instead. Use it for passwords.
+If the guest echoes the value, every screen text DART reports afterwards has
+it replaced with `[REDACTED]`. That applies for the rest of the run to every
+console step and test on the same node, not only the action list that typed
+it, because the value can stay on screen. That covers wait and
+assert failures, error messages, and the JSON and JUnit output. Each line of a
+value containing `\n` or `\t` is redacted separately, because the guest shows
+those as line breaks and spacing. Matching still uses the real screen, so a
+wait can look for text next to the value. Two limits: a value long enough to
+wrap onto the next screen row is not caught, and a value of only a character
+or two is replaced wherever those characters appear.
+
+A screenshot can't be redacted. An explicit `screenshot:` action saves exactly
+what is on the display, so don't take one while a sensitive value may be on
+screen. That is up to the suite author. The automatic failure screenshot of a
+[`console` test](tests.md#console-details) is skipped when it might show one.
+
+Screen text is read inside the guest from `/dev/vcsuN` (Linux 4.19 and later),
+which holds the characters as Unicode, so box drawing and accented letters come
+through correctly. Older kernels fall back to `/dev/vcsaN` decoded as code page
+437. Either way the read goes through the guest agent, so waits and asserts
+need the agent running. Keys and screenshots go through QEMU and work from the
+first moment of boot.
+
+Screenshots and artifact names: a `screenshot` is saved as `<id>.png` in the
+run's artifacts directory (see [CLI: Artifacts](cli.md#artifacts)). A step that
+names several nodes saves `<id>-<node>.png` for each, so the copies do not
+collide. Two actions that would save the same file are a configuration error,
+reported at the second one when the suite is loaded and by `--check`.
+
+`console` is also a test type; see [Tests](tests.md#console-details).
+
 #### Service Check (`service_check`)
 Verify a systemd service is active on the target node.
 

@@ -1,0 +1,59 @@
+---
+# LXD Virtual Machine Console Example
+# Drives a VM's VGA console: waits for the login prompt, types at it and
+# takes screenshots. This is how a suite gets through an installer or a boot
+# menu before the guest agent can run commands.
+#
+# Prerequisites:
+#   - A local LXD (or Incus) with hardware virtualization (lxc info | grep -i vm)
+#   - socat installed on the host
+#   - DART running as root, or passwordless sudo for socat, install, cat and rm
+#     (node setup checks this and names what is missing before creating the VM)
+#
+# Screenshots are saved to ./dart-artifacts/<suite-slug>-<UTC timestamp>/.
+
+suite: LXD VM Console
+
+nodes:
+  - name: console-vm
+    type: lxd-vm
+    options:
+      image: ubuntu:24.04
+      console:
+        qmp: true
+        # sudo: auto          # auto | always | never
+        # qemu_user: lxd      # user QEMU runs as (owns the screenshot dir)
+        # lxd_dir: /var/snap/lxd/common/lxd
+
+# The step form: setup waits for the first login prompt after boot and
+# records what the screen looked like
+setup:
+  - name: wait for boot to finish
+    node: console-vm
+    step:
+      type: console
+      options:
+        actions:
+          - wait_for_text: "login:"
+            timeout: 300
+          - screenshot: boot-complete
+
+# The test form: each wait and assert is a check in the results
+tests:
+  - name: login prompt accepts input
+    node: console-vm
+    type: console
+    options:
+      hold_time_ms: 50      # default; 10-200
+      key_delay_ms: 0       # default; 0-5000
+      actions:
+        - wait_for_text: "login:"
+          timeout: 300
+        - type: "ubuntu"
+        # The typed name must be echoed right after the prompt, not merely
+        # appear somewhere on screen. The guest echoes asynchronously, so
+        # typed input is checked with a short wait; assert_* reads once,
+        # immediately, and is for screens that are already stable.
+        - wait_for_regex: 'login:\s*ubuntu'
+          timeout: 10
+        - screenshot: login-screen

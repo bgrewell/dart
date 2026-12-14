@@ -8,8 +8,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/bgrewell/dart/internal"
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/docker"
 	"github.com/bgrewell/dart/internal/formatters"
@@ -64,6 +66,7 @@ type ControllerParams struct {
 	LxdWrapper    *lxd.Wrapper    `optional:"true"`
 	Formatter     formatters.Formatter
 	Flags         *CmdlineFlags
+	Artifacts     *artifacts.DirStore
 }
 
 type RunParams struct {
@@ -72,6 +75,14 @@ type RunParams struct {
 	Shutdowner fx.Shutdowner
 	Ctrl       *internal.TestController
 	Flags      *CmdlineFlags
+	Artifacts  *artifacts.DirStore
+}
+
+// ArtifactStore returns the run's artifacts directory,
+// dart-artifacts/<suite-slug>-<UTC timestamp>/. Nothing is created until
+// something is saved.
+func ArtifactStore(cfg *config.Configuration) *artifacts.DirStore {
+	return artifacts.NewDirStore(artifacts.DefaultDir(cfg.Suite, time.Now()))
 }
 
 func Configuration(cmdFlags *CmdlineFlags) (*config.Configuration, error) {
@@ -217,6 +228,7 @@ func Controller(params ControllerParams) (ctrl *internal.TestController, err err
 		return nil, err
 	}
 	controller.SetReports(specs)
+	controller.SetArtifactStore(params.Artifacts)
 
 	onlyTags, err := parseTagFilter("only", *params.Flags.Only)
 	if err != nil {
@@ -261,11 +273,21 @@ func RegisterHooks(params RunParams) {
 					// Per-iteration report files: a passing final iteration
 					// must not overwrite an earlier failure
 					params.Ctrl.SetReportIteration(i + 1)
+					// Each iteration saves the same artifact names, so each
+					// gets its own directory
+					sub, err := params.Artifacts.Sub(fmt.Sprintf("iteration-%d", i+1))
+					if err != nil {
+						return err
+					}
+					params.Ctrl.SetArtifactStore(sub)
 				}
 				err := params.Ctrl.Run()
 				if err != nil {
 					lastErr = err
 				}
+			}
+			if _, err := os.Stat(params.Artifacts.Dir()); err == nil {
+				fmt.Printf("Artifacts saved to %s\n", params.Artifacts.Dir())
 			}
 			if lastErr != nil {
 				fmt.Fprintf(os.Stderr, "\n%s %s\n\n", errorStyle.Sprint("Error:"), lastErr)
@@ -394,6 +416,7 @@ func main() {
 			LxdWrapper,
 			Configuration,
 			Formatter,
+			ArtifactStore,
 			Controller,
 		),
 		fx.Invoke(RegisterHooks),
@@ -491,7 +514,7 @@ func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue string) int 
 			}))
 			return 1
 		}
-		mocks[node.Name] = nodetypes.NewCheckNode(node.Type)
+		mocks[node.Name] = nodetypes.NewCheckNode(node.Type, node.Options)
 	}
 
 	fail := func(stage string, err error) int {
@@ -504,17 +527,23 @@ func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue string) int 
 		return 1
 	}
 
-	setup, err := steptypes.CreateSteps(cfg.Setup, mocks)
+	// The store is lazy, so --check never writes anything; it is passed so
+	// construction matches a run
+	store := ArtifactStore(cfg)
+	setup, err := steptypes.CreateSteps(cfg.Setup, mocks, steptypes.WithArtifactStore(store))
 	if err != nil {
 		return fail("setup", err)
 	}
-	teardown, err := steptypes.CreateSteps(cfg.Teardown, mocks)
+	teardown, err := steptypes.CreateSteps(cfg.Teardown, mocks, steptypes.WithArtifactStore(store))
 	if err != nil {
 		return fail("teardown", err)
 	}
-	tests, err := testtypes.CreateTests(cfg.Tests, mocks)
+	tests, err := testtypes.CreateTests(cfg.Tests, mocks, testtypes.WithArtifactStore(store))
 	if err != nil {
 		return fail("tests", err)
+	}
+	if err := internal.CheckArtifactNames(setup, tests, teardown); err != nil {
+		return fail("artifacts", err)
 	}
 
 	fmt.Printf("Suite: %s\n", cfg.Suite)

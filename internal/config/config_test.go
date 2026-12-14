@@ -225,3 +225,36 @@ tests:
 		t.Errorf("Tests should have 1 test, got %d", len(config.Tests))
 	}
 }
+
+// Expansion marks only the copies it makes, so per-node artifact names
+// change for fanned-out entries and stay stable for single-node ones.
+func TestExpandMarksExpandedConfigs(t *testing.T) {
+	steps := expandStepConfigs([]*StepConfig{
+		{Name: "one", Node: NodeReference{"a"}},
+		{Name: "many", Node: NodeReference{"a", "b"}},
+	})
+	tests := expandTestConfigs([]*TestConfig{
+		{Name: "one", Node: NodeReference{"a"}, Type: "execute"},
+		{Name: "many", Node: NodeReference{"a", "b"}, Type: "execute"},
+		{Name: "span", Node: NodeReference{"a", "b"}, Type: TypeConsistency},
+	})
+
+	cases := []struct {
+		name     string
+		got      bool
+		expanded bool
+	}{
+		{"single step", steps[0].Expanded, false},
+		{"expanded step a", steps[1].Expanded, true},
+		{"expanded step b", steps[2].Expanded, true},
+		{"single test", tests[0].Expanded, false},
+		{"expanded test a", tests[1].Expanded, true},
+		{"expanded test b", tests[2].Expanded, true},
+		{"consistency keeps its node list", tests[3].Expanded, false},
+	}
+	for _, c := range cases {
+		if c.got != c.expanded {
+			t.Errorf("%s: Expanded = %v, want %v", c.name, c.got, c.expanded)
+		}
+	}
+}

@@ -89,6 +89,43 @@ The VM does not answer any commands while the installer runs, so `boot_wait` rep
 normal readiness check: DART polls `ready_command` until it exits zero or `timeout` seconds
 have passed. Relative disk sources are resolved against the directory DART runs in.
 
+### lxd-vm-console.yaml - VM Console Example
+
+Drives a VM's VGA console the way a person at the keyboard would:
+- Turning on console access with `console: {qmp: true}`
+- A `console` setup step that waits for the login prompt and takes a screenshot
+- A `console` test that types at the prompt and asserts the screen
+
+```yaml
+nodes:
+  - name: console-vm
+    type: lxd-vm
+    options:
+      image: ubuntu:24.04
+      console:
+        qmp: true
+
+tests:
+  - name: login prompt accepts input
+    node: console-vm
+    type: console
+    options:
+      actions:
+        - wait_for_text: "login:"
+          timeout: 300
+        - type: "ubuntu"
+        - wait_for_regex: 'login:\s*ubuntu'
+          timeout: 10
+        - screenshot: login-screen
+```
+
+The console works with a local LXD or Incus only, and needs `socat` on the
+host. Run DART as root, or give your user passwordless sudo for `socat`,
+`install`, `cat` and `rm`. Node setup checks this before it creates the VM and
+names anything missing. Screenshots are saved under
+`./dart-artifacts/<suite-slug>-<UTC timestamp>/`. See
+[Console access](../../docs/node-types.md#console-access) for the details.
+
 ### lxd-remote.yaml - Remote LXD Server Example
 
 Demonstrates connecting to remote LXD servers using modern trust token authentication or traditional certificate-based authentication:
@@ -179,6 +216,7 @@ nodes:
 | `config` | Instance configuration keys (e.g., `security.secureboot`) | - |
 | `devices` | Instance devices, merged over the NICs generated from `networks` | - |
 | `boot_wait` | Readiness poll for instances that install before they answer | - |
+| `console` | Console access for VMs: `{qmp: true}`, optional `sudo`, `lxd_dir`, `qemu_user` | - |
 | `server` | Image server URL | Auto-detected from remote |
 | `protocol` | Protocol: `lxd` or `simplestreams` | Auto-detected |
 | `profiles` | List of profiles to apply | `["default"]` |

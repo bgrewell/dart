@@ -255,6 +255,28 @@ so a passing final iteration cannot mask an earlier failure. Suffixing applies
 to abort-path reports as well. With the default `-i 1` the configured path is
 written unchanged.
 
+### Artifacts
+
+Files a run produces for people to look at, currently console screenshots,
+go to an artifacts directory:
+
+```text
+./dart-artifacts/<suite-slug>-<UTC yyyymmddThhmmssZ>/
+```
+
+`<suite-slug>` is the `suite:` name lowercased, with each run of other
+characters replaced by `-`. The path is relative to the directory DART runs
+in. The directory is created only when the first file is saved, so a run that
+takes no screenshots leaves nothing behind. When it was created, DART prints
+`Artifacts saved to <dir>` at the end of the run.
+
+With `-i N` and N greater than 1, each iteration writes to its own
+`iteration-<n>/` subdirectory, because every iteration saves the same names.
+
+A name is never overwritten. Two screenshots that would get the same file
+name are a configuration error, reported when the suite is loaded and by
+`--check`.
+
 ### What an Abort Skips
 
 The `teardown:` steps in a suite run only when the suite reaches the end of its

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/eval"
 	"github.com/bgrewell/dart/internal/execution"
@@ -26,6 +27,7 @@ const (
 	TypeReboot        = "reboot"
 	TypeTLSCert       = "tls_cert"
 	TypeConsistency   = config.TypeConsistency
+	TypeConsole       = "console"
 )
 
 // testFactory constructs a test from its base and raw options. Invalid
@@ -46,6 +48,27 @@ var testFactories = map[string]testFactory{
 	TypeReboot:        newRebootTest,
 	TypeTLSCert:       newTLSCertTest,
 	TypeConsistency:   newConsistencyTest,
+	TypeConsole:       newConsoleTest,
+}
+
+// CreateOption configures CreateTests.
+type CreateOption func(*createOptions)
+
+type createOptions struct {
+	artifacts artifacts.Store
+}
+
+// WithArtifactStore gives tests that save artifacts, such as console
+// screenshots, somewhere to save them.
+func WithArtifactStore(store artifacts.Store) CreateOption {
+	return func(o *createOptions) { o.artifacts = store }
+}
+
+// artifactUser is implemented by tests that save artifacts. CreateTests
+// hands them the store after construction, so factories keep one
+// signature.
+type artifactUser interface {
+	useArtifactStore(artifacts.Store)
 }
 
 type BaseTest struct {
@@ -68,6 +91,13 @@ type BaseTest struct {
 	// single-node types use node/nodeName as before.
 	peerNodes map[string]ifaces.Node
 	nodeNames []string
+	// expanded is set when the test entry was fanned out across several
+	// nodes, so per-node artifacts get distinct names.
+	expanded bool
+	// loc and optionLocs locate the test and its options in the suite
+	// file, for problems found after construction.
+	loc        config.SourceLocation
+	optionLocs map[string]config.SourceLocation
 }
 
 func (t *BaseTest) Name() string {
@@ -313,7 +343,11 @@ func (t *commandTest) resolveCommand() (string, error) {
 }
 
 // CreateTests creates a slice of Test objects from a slice of TestConfig objects
-func CreateTests(configs []*config.TestConfig, nodes map[string]ifaces.Node) (tests []ifaces.Test, err error) {
+func CreateTests(configs []*config.TestConfig, nodes map[string]ifaces.Node, opts ...CreateOption) (tests []ifaces.Test, err error) {
+	var o createOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	tests = make([]ifaces.Test, 0)
 
 	// Sort tests by order; a stable sort preserves config-file order for
@@ -358,6 +392,9 @@ func CreateTests(configs []*config.TestConfig, nodes map[string]ifaces.Node) (te
 			skipIf:     cfg.SkipIf,
 			skipUnless: cfg.SkipUnless,
 			captures:   captures,
+			expanded:   cfg.Expanded,
+			loc:        cfg.Loc,
+			optionLocs: cfg.OptionLocs,
 		}
 		if cfg.Retry != nil {
 			if cfg.Retry.Timeout <= 0 {
@@ -397,6 +434,9 @@ func CreateTests(configs []*config.TestConfig, nodes map[string]ifaces.Node) (te
 		}
 		if len(unknown) > 0 {
 			return nil, unknownOptionError(cfg, unknown, accepted)
+		}
+		if user, ok := test.(artifactUser); ok {
+			user.useArtifactStore(o.artifacts)
 		}
 		tests = append(tests, test)
 
