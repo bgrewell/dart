@@ -637,6 +637,7 @@ docker compose -f <compose_file> -p <project_name> down
 | `exec_opts` | map | — | Currently one key, `shell`, defaulting to `/bin/bash`. |
 | `project` | string | `default` | LXD project the instance is created in. Not inherited from `lxd.project`. |
 | `instance_name` | string | the node name | The instance's name on the LXD/Incus server. |
+| `console` | map | — | Console access for virtual machines: `{qmp: true}` plus optional `sudo`, `lxd_dir`, `qemu_user`. See [Console access](#console-access). |
 | `socket` | string | auto-detected | Unix socket path; used only when the suite has no top-level `lxd:` block. |
 | `server`, `protocol` | string | `local`, `lxd` | Image server URL and protocol; used only with a bare image alias. |
 | `remote_addr`, `trust_token`, `client_cert`, `client_key`, `server_cert`, `skip_verify` | — | — | Remote connection settings; used only when the suite has no top-level `lxd:` block. See [Remote LXD Support](#remote-lxd-support). |
@@ -719,6 +720,86 @@ surfaces as an `error executing command` from LXD.
 
 Note: `exec_opts.shell` is honoured by `lxd` nodes only. Docker nodes always exec
 through `sh -c` and ignore `exec_opts` entirely.
+
+#### Console access
+
+`console:` lets the [`console` step](steps.md#console-console) and test drive a
+virtual machine's screen and keyboard. It is off unless requested:
+
+```yaml
+nodes:
+  - name: vm1
+    type: lxd-vm
+    options:
+      image: ubuntu:24.04
+      console:
+        qmp: true
+        # sudo: auto                        # auto | always | never
+        # lxd_dir: /var/snap/lxd/common/lxd # LXD's state directory on the host
+        # qemu_user: lxd                    # the user QEMU runs as
+```
+
+| Key | Default | Notes |
+|---|---|---|
+| `qmp` | `false` | Turns the console on. |
+| `sudo` | `auto` | `auto` uses sudo only when DART is not running as root. `always` uses it even as root. `never` fails a non-root run. |
+| `lxd_dir` | derived | The directory holding the socket, when the socket path ends in `/unix.socket`: `/var/snap/lxd/common/lxd` (snap), `/var/lib/lxd` (native), or `/var/lib/incus` (Incus). Otherwise `/var/snap/lxd/common/lxd`, unless only `/var/lib/lxd` exists, in which case that is used. The socket is the node's `socket:`, the suite's `lxd: socket:`, or the auto-detected one. |
+| `qemu_user` | `lxd` | Owns the screenshot directory, so QEMU can write into it. |
+
+How it works: DART adds
+`-qmp unix:<lxd_dir>/logs/<instance dir>/qmp-ext.sock,server=on,wait=off` to
+the instance's `raw.qemu`. If the node's `config:` already sets `raw.qemu`, the
+argument is appended and the suite's own arguments are kept. Keys are sent over
+that QMP socket. Screenshots are QEMU screendumps written under
+`<lxd_dir>/devices/<instance dir>/shots/`, read back and converted to PNG, then
+deleted. Screen text is read inside the guest through the guest agent.
+
+The instance directory is the instance name in the `default` project, and
+`<project>_<instance>` in any other project.
+
+Privileges: the socket and the screendump directory belong to root. When DART
+runs as root it connects to the socket directly. Otherwise it runs
+`sudo -n socat - UNIX-CONNECT:<socket>` and speaks QMP over that process. It
+uses `sudo -n` for `install` (creating the screenshot directory), `cat`
+(reading a screendump) and `rm` (removing it). Before the instance is created,
+node setup checks that `sudo -n true` and `sudo -n socat -V` work. If they
+don't, setup fails and lists the commands that need passwordless sudo:
+
+```text
+# /etc/sudoers.d/dart (adjust the user and paths to `command -v` on your host)
+ci ALL=(root) NOPASSWD: /usr/bin/socat, /usr/bin/install, /usr/bin/cat, /usr/bin/rm
+```
+
+Restrictions, all reported as configuration errors:
+
+- The node must be a virtual machine (`lxd-vm`, or `instance_type:
+  virtual-machine`). Containers have no QEMU.
+- The LXD server must be local. The socket is a file on the LXD host, so
+  `remote_addr`, or a suite-level `lxd:` connection that is not a unix socket,
+  is rejected.
+- `sudo` must be `auto`, `always` or `never`.
+
+The project must also allow `raw.qemu`. A project with `restricted=true`
+forbids low-level options unless `restricted.virtual-machines.lowlevel=allow`
+is set. LXD itself reports this, not DART, so `--check` can't catch it: node
+setup fails when the instance is created, with
+`Use of low-level config "raw.qemu" ... is forbidden`. Allow it on the project:
+
+```bash
+lxc project set <project> restricted.virtual-machines.lowlevel=allow
+```
+
+Note: tested with LXD 6.10.1 and QEMU 10.2.1. Screenshots ask QEMU for its
+default PPM screendump format, which needs no PNG support built into QEMU, and
+DART converts the result to PNG itself.
+
+Note: `raw.qemu` is merged only with the node's own `config:`. A `raw.qemu`
+set by a profile is replaced by the instance-level key, so move it into the
+node's `config:` if the VM needs both.
+
+Note: LXD restarts QEMU when the guest reboots, which recreates the socket.
+The console therefore connects for each operation, and redials with backoff
+when a connection drops, so console actions keep working across reboots.
 
 ### Remote LXD Support
 

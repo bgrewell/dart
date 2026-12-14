@@ -18,6 +18,7 @@ checks and accept the same `evaluate` keys where noted.
 | `http_request` | HTTP request from the node, or from the DART host (no request body — see below) | `url` (required), `method` (default `GET`, upper-cased), `headers`, `timeout` (seconds, default 30), `from: node\|host` (default `node`); `evaluate.status_code` (one integer) plus standard keys against the response body |
 | `port_check` | TCP connect to `host:port`, from the node or from the DART host | `host`, `port` (both required); `from: node\|host` (default `node`), `timeout` (seconds, default 5); `evaluate.status: open\|closed` (default `open`) |
 | `reboot` | Restart the node mid-suite and wait until it accepts commands | `mode: graceful\|force`, `ready_command`, `timeout` (lxd and ssh nodes) |
+| `console` | Drive a VM's console: wait for and assert screen text, type, press keys, take screenshots | `actions` (required), `vt`, `timeout`, `poll_interval`, `hold_time_ms`, `key_delay_ms` (lxd VMs with `console: {qmp: true}`) |
 | `consistency` | Compare one command's output **across** nodes (two or more) | `command`, `nodes` (optional subset of `node:`), `timeout`; `evaluate.all_equal`, `matching: {pattern, count}` (`count` defaults to 1) |
 | `tls_cert` | Inspect a TLS endpoint's certificate, from the node or from the DART host | `host`, `port` (443), `server_name` (defaults to `host`), `timeout` (seconds, default 10), `from: node\|host` (default `node`); `evaluate.min_days_remaining`, `dns_names`, `issuer_contains`, `subject_contains`, `chain_valid` |
 
@@ -191,6 +192,63 @@ tests:
         packet_loss: 0
         rtt_max: 10
 ```
+
+### `console` Details
+
+The `console` test takes the same options and actions as the
+[`console` step](steps.md#console-console). The difference is how the outcome
+is reported:
+
+- Each `wait_for_*` and `assert_*` action is a check, keyed by its position and
+  description, such as `01 wait for text "login:"` and
+  `03 wait for regex "login:\\s*ubuntu"`. Checks are reported in run order,
+  and a wait that times out is a failed check, not an error.
+- A `keys`, `type`, `screenshot` or `sleep` action that cannot be carried out is
+  a test error, which aborts the run like any other test error. The error
+  includes the screen text at that moment.
+- The first failure ends the test, and no later action runs.
+- When a test fails and the run has an artifacts directory, a screenshot of the
+  failed state is saved as `<test-slug>-failure.png`, or
+  `<test-slug>-failure-<node>.png` for a test listing several nodes. The
+  failure message gives its path. This is best effort: if the screenshot cannot
+  be taken, the message says why and the test result is unchanged.
+- Sensitive values: once any console step or test has typed a value with
+  `sensitive: true` on a node, every later screen text from that node, in checks
+  and errors, has the value replaced with `[REDACTED]`. That also applies to the
+  JSON and JUnit output. A screenshot can't be redacted, so on such a node DART
+  reads the screen again before taking the failure screenshot. If the value is
+  on screen, or the screen can't be read, the screenshot is skipped and the
+  details say `failure screenshot skipped: screen may show a sensitive value`.
+  Explicit `screenshot:` actions are not checked. Keeping them clear of
+  sensitive values is up to the suite author; see the [`console`
+  step](steps.md#console-console).
+
+```yaml
+tests:
+  - name: login prompt
+    node: vm1
+    type: console
+    options:
+      actions:
+        - wait_for_text: "login:"
+          timeout: 300
+        - type: "ubuntu"
+        - wait_for_regex: 'login:\s*ubuntu'
+          timeout: 10
+        - screenshot: login-screen
+```
+
+To check what was just typed, use a wait with a short timeout, not an assert.
+The guest echoes keystrokes on its own schedule, so an `assert_*` straight
+after `type` can read the screen before the last characters appear. A wait
+returns as soon as the text shows up and fails the check if it never does.
+`assert_*` reads once, immediately, and is meant for screens that are already
+stable. See the [`console` step](steps.md#console-console) for how keys are
+paced.
+
+`retry:` is rejected on console tests, because a retry would send the
+keystrokes again. To wait out a slow screen, give `wait_for_text` a longer
+`timeout`. `evaluate:` is not accepted either; the actions are the checks.
 
 ### `http_request` Details
 
