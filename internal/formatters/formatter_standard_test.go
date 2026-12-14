@@ -51,6 +51,29 @@ func TestPrintFailStructuredDetails(t *testing.T) {
 	assert.Contains(t, out, "Actual: 2")
 }
 
+// A failed exit code shows the command's output under the code, each line
+// aligned under the first.
+func TestPrintFailExitCode(t *testing.T) {
+	tests := []struct {
+		name    string
+		details *results.ResultExitCodeFail
+		want    []string
+	}{
+		{"no output", &results.ResultExitCodeFail{Expected: "0", Actual: 1}, []string{"Expected: 0", "Actual: 1", "Output: (none)"}},
+		{"one line", &results.ResultExitCodeFail{Expected: "0", Actual: 1, Output: "boom"}, []string{"Output: boom"}},
+		{"lines", &results.ResultExitCodeFail{Expected: "0", Actual: 1, Output: "first\nsecond"}, []string{"Output: first", "        second"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sf, buf := captureFormatter()
+			sf.PrintFail("exit_code", tt.details)
+			for _, want := range tt.want {
+				assert.Contains(t, buf.String(), want)
+			}
+		})
+	}
+}
+
 // Unknown detail types render via fmt.Sprint instead of printing nothing.
 func TestPrintFailUnknownDetailType(t *testing.T) {
 	sf, buf := captureFormatter()
@@ -162,4 +185,16 @@ func TestTaskCompleterStates(t *testing.T) {
 	assert.Contains(t, out, "done")
 	assert.Contains(t, out, "error")
 	assert.True(t, strings.Contains(out, "succeeds"))
+}
+
+func TestPrintErrorIndentsEveryLine(t *testing.T) {
+	sf, buf := captureFormatter()
+	sf.PrintError(errors.New("command failed with exit code 1:\nfirst\nsecond"))
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	require.Len(t, lines, 3)
+	indent := lines[0][:len(lines[0])-len(strings.TrimLeft(lines[0], " "))]
+	for _, line := range lines {
+		assert.True(t, strings.HasPrefix(line, indent), "%q", line)
+	}
+	assert.True(t, strings.HasSuffix(lines[2], "second"))
 }

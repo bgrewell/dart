@@ -39,20 +39,19 @@ func (e *EvaluateExitCode) Verify(execResult *execution.ExecutionResult) (result
 
 	var details interface{} = execResult.ExitCode
 	if !passed {
-		if len(e.Expected) == 1 && !e.Negate {
-			details = &results.ResultIntMatchFail{
-				Expected: e.Expected[0],
-				Actual:   execResult.ExitCode,
-			}
-		} else {
-			qualifier := "one of"
-			if e.Negate {
-				qualifier = "none of"
-			}
-			details = &results.ResultStringMatchFail{
-				Expected: fmt.Sprintf("%s %v", qualifier, e.Expected),
-				Actual:   strconv.Itoa(execResult.ExitCode),
-			}
+		expected := ""
+		switch {
+		case len(e.Expected) == 1 && !e.Negate:
+			expected = strconv.Itoa(e.Expected[0])
+		case e.Negate:
+			expected = fmt.Sprintf("none of %v", e.Expected)
+		default:
+			expected = fmt.Sprintf("one of %v", e.Expected)
+		}
+		details = &results.ResultExitCodeFail{
+			Expected: expected,
+			Actual:   execResult.ExitCode,
+			Output:   execution.OutputExcerpt(execResult),
 		}
 	}
 

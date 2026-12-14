@@ -228,7 +228,11 @@ platform and node setup, before the first step runs (and at `--check` time).
 ```
 
 A non-zero exit code fails the step — and therefore the run — reporting
-`command failed with exit code N: <stderr>`. There is no `ignore_error` or
+`command failed with exit code N: <output>`, where the output is the
+command's stderr, or its stdout when stderr is empty, cut to its last 20 lines
+and 2 KB (an excerpt that was cut starts with `…(truncated)`), and
+`(no output)` when it printed nothing. Values typed with `sensitive: true` on
+the node's console are redacted from it. There is no `ignore_error` or
 `allow_failure` option; a command that may legitimately fail needs `|| true`
 appended.
 

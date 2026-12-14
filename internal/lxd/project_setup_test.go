@@ -213,7 +213,7 @@ func TestWrapperSetupRollsBackOnFailure(t *testing.T) {
 			name:         "first network fails",
 			failOn:       "CreateNetwork:net1",
 			wantRollback: []string{"DeleteProject:proj"},
-			wantErr:      "could not create network",
+			wantErr:      "failed to create network net1: injected failure",
 		},
 		{
 			name:         "second network fails",

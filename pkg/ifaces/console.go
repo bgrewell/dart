@@ -38,3 +38,18 @@ type ConsoleSession interface {
 }
 
 var _ console.Session = ConsoleSession(nil)
+
+// RedactOutput removes the sensitive values typed on node's console from
+// text that is about to be reported, such as a command's output in an
+// error. Nodes without a console leave text unchanged.
+func RedactOutput(node Node, text string) string {
+	capable, ok := node.(interface{ ConsoleRedactor() *console.Redactor })
+	if !ok {
+		return text
+	}
+	redactor := capable.ConsoleRedactor()
+	if redactor == nil {
+		return text
+	}
+	return redactor.Redact(text)
+}

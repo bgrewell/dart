@@ -99,6 +99,12 @@ Note: omitting `evaluate` is a no-assertion no-op only for `execute`.
 | `exit_code` | integer or list (`[0, 1]`) | Exit code equals the value (or is in the list) |
 | `exit_code_not` | integer or list | Exit code is not the value (or not in the list) |
 
+A failed exit code check shows the accepted codes, the actual code and the
+command's output: stderr, or stdout when stderr is empty, cut to its last 20
+lines and 2 KB (an excerpt that was cut starts with `…(truncated)`). The JSON
+report gives it as `exit_code: expected exit code 0, got 1; output: ...`.
+Values typed with `sensitive: true` on the node's console are redacted.
+
 ### Output content (stdout)
 
 | Check | Value | Passes when |
