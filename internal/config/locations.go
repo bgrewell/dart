@@ -57,8 +57,12 @@ func populateLxdNetworkLocations(lxdMap *yaml.Node, filePath string, networks []
 			continue
 		}
 		for j, item := range lxdMap.Content[i+1].Content {
-			if j < len(networks) && networks[j] != nil {
-				networks[j].Loc = SourceLocation{File: filePath, Line: item.Line, Column: item.Column}
+			if j >= len(networks) || networks[j] == nil {
+				continue
+			}
+			networks[j].Loc = SourceLocation{File: filePath, Line: item.Line, Column: item.Column}
+			if key := mappingKey(item, "ipv6"); key != nil {
+				networks[j].IPv6Loc = SourceLocation{File: filePath, Line: key.Line, Column: key.Column}
 			}
 		}
 	}
@@ -84,10 +88,53 @@ func populateNodeLocations(seq *yaml.Node, filePath string, nodes []*NodeConfig)
 					nodes[idx].TypeLoc = SourceLocation{File: filePath, Line: valNode.Line, Column: valNode.Column}
 				case "options":
 					nodes[idx].OptionLocs = optionLocations(valNode, filePath)
+					nodes[idx].NetworkIPLocs = networkIPLocations(valNode, filePath)
 				}
 			}
 		}
 	}
+}
+
+// mappingKey returns the key node for key in a mapping, or nil.
+func mappingKey(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i]
+		}
+	}
+	return nil
+}
+
+// mappingValue returns the value node for key in a mapping, or nil.
+func mappingValue(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// networkIPLocations records where each entry of a node's networks option
+// writes its ip, by entry index.
+func networkIPLocations(optionsNode *yaml.Node, filePath string) []SourceLocation {
+	seq := mappingValue(optionsNode, "networks")
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return nil
+	}
+	locs := make([]SourceLocation, len(seq.Content))
+	for i, item := range seq.Content {
+		if ip := mappingKey(item, "ip"); ip != nil {
+			locs[i] = SourceLocation{File: filePath, Line: ip.Line, Column: ip.Column}
+		}
+	}
+	return locs
 }
 
 // populateTestLocations sets Loc, NodeLoc, and TypeLoc on each TestConfig.

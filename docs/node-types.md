@@ -632,7 +632,7 @@ docker compose -f <compose_file> -p <project_name> down
 | `profiles` | list of strings | LXD's `default` profile | LXD profiles applied to the instance. |
 | `config` | map | — | Instance configuration keys, applied at creation. |
 | `devices` | map | — | Arbitrary LXD device configuration, merged over the NICs generated from `networks`. |
-| `networks` | list of `{name, ip}` | — | NIC devices attaching the instance to LXD networks. |
+| `networks` | list of `{name, ip}` | — | NIC devices attaching the instance to LXD networks. With two or more, DART turns DHCP on for every NIC through cloud-init; see [`networks`](#networks). |
 | `boot_wait` | map | — | Replaces the default readiness check; see [Empty VMs and ISO Boot](#empty-vms-and-iso-boot). |
 | `exec_opts` | map | — | Currently one key, `shell`, defaulting to `/bin/bash`. |
 | `project` | string | `lxd.project.name`, else `default` | LXD project the instance is created in. When omitted, the node uses the suite's `lxd: project:`, or LXD's `default` project if the suite names none. Set it to use any other project, including `default` in a suite that defines one. |
@@ -653,7 +653,11 @@ an lxd node attaches to a network declared under the suite's `lxd.networks:` blo
 `ip` is optional. When given it is parsed and set as `ipv4.address` or
 `ipv6.address` according to the address family; a value that does not parse as an
 IP address fails node setup with
-`invalid IP address for network <name>: <value>`.
+`invalid IP address for network <name>: <value>`. On a network declared under
+`lxd.networks:`, the address must fit the network: inside its `subnet` (IPv4) or
+its `ipv6` prefix (IPv6, which the network must set explicitly). This is checked
+when the suite loads; see "Network fields" in
+[LXD Project Support](#lxd-project-support).
 
 ```yaml
 nodes:
@@ -670,6 +674,98 @@ nodes:
 Note: a node attaches to an existing network; it does not define one. Setting
 `subnet` on a node-level entry is a configuration error naming the right place
 for it — `lxd.networks[].subnet`, which is what actually creates the bridge.
+
+**Addressing more than one network.** Cloud images configure only their first
+NIC, so on its own a second network would come up with no address. For a node
+with an `image:` and two or more `networks`, DART turns DHCP on for every NIC
+through cloud-init. An `ip:` needs nothing more, because LXD's DHCP server hands
+that address out as a static lease. Specifically:
+
+- Each NIC DART creates gets a fixed MAC address (`hwaddr`) in LXD's `00:16:3e`
+  range. It is derived from the project, instance and device names, so it is the
+  same on every run and differs between nodes and between suites in different
+  projects. A NIC that already has a `hwaddr` (set through `devices:`) keeps it.
+- DART sets the instance's `cloud-init.network-config` (`user.network-config` on
+  servers without cloud-init support) to a netplan v2 config with one entry per
+  NIC. In a container each entry matches the interface by name: LXD names a
+  container's interface after its device (`eth0`, `eth1`, …). In a VM, where the
+  guest picks the names (`enp5s0`, `enp6s0`, …), each entry matches by MAC. A
+  container's interfaces can't be matched by MAC: netplan matches on the
+  permanent MAC, and a container's veth interfaces have none.
+- The first network is the primary one: it provides the default route and the
+  DNS servers. Every later NIC has DHCP with `use-routes: false` and
+  `use-dns: false`, so an isolated (`nat: false`) network can't take over the
+  default route or the resolvers. Later NICs also have `accept-ra: false`, so IPv6
+  router advertisements on them can't add a default route either. Its own subnet
+  stays reachable. An `ip:` that is an IPv6 address also turns on `dhcp6` for that
+  NIC, with the same DHCP restrictions when it isn't the first. Such a NIC keeps
+  router advertisements, which it needs for its on-link prefix.
+
+For example, a container with two networks gets:
+
+```yaml
+version: 2
+ethernets:
+    eth0:
+        match:
+            name: eth0
+        dhcp4: true
+    eth1:
+        match:
+            name: eth1
+        dhcp4: true
+        accept-ra: false
+        dhcp4-overrides:
+            use-routes: false
+            use-dns: false
+```
+
+A VM with two networks gets the same config, matched by MAC:
+
+```yaml
+version: 2
+ethernets:
+    eth0:
+        match:
+            macaddress: 00:16:3e:5c:a1:07
+        dhcp4: true
+    eth1:
+        match:
+            macaddress: 00:16:3e:9b:0e:42
+        dhcp4: true
+        accept-ra: false
+        dhcp4-overrides:
+            use-routes: false
+            use-dns: false
+```
+
+Nothing is generated, and the instance is created exactly as before, when:
+
+- the node has a single network;
+- the instance is empty (`empty: true`, or no `image:`), as for ISO installs, since
+  there is no cloud-init to read it;
+- the node's `config:` sets `cloud-init.network-config` or `user.network-config`.
+  **This is the opt-out:** set your own network-config and DART leaves addressing
+  to it;
+- a `devices:` entry replaces one of DART's NICs (`eth0`, `eth1`, …) without a
+  `hwaddr`, since the NIC couldn't then be matched reliably.
+
+Notes:
+
+- The generated key is set on the instance, so it takes precedence over a
+  network-config in any profile the node uses. To keep a profile's network-config,
+  copy it into the node's `config:`.
+- NICs that come from a profile rather than from `networks:` are not in the
+  generated config. Cloud-init then leaves them unconfigured.
+- The config only takes effect on images that run cloud-init, such as the
+  `ubuntu:` images and the `/cloud` variants on `images:`. Other images ignore it.
+- A later network whose `ip:` is an IPv6 address keeps router advertisements, so
+  its router can still add an IPv6 default route through it.
+- `accept-ra: false` takes effect only once the guest's network config is applied.
+  A container's interfaces are up before that, so a bridge sending router
+  advertisements can still give it a default route through a secondary NIC.
+  Suite bridges therefore have no IPv6 unless asked for (see the `ipv6` field
+  under "Network fields" in [LXD Project Support](#lxd-project-support)).
 
 The generated NICs are applied first, and any same-named key under `devices`
 overwrites them, which is what makes `devices` usable for overriding a generated
@@ -1195,15 +1291,36 @@ nodes:
   `network <name>: subnet "<value>" is not valid CIDR notation` or
   `network <name>: gateway "<value>" is not a valid IP address`. The bridge address
   is composed from `gateway` plus the prefix length taken from `subnet`.
-- `nat` defaults to `true` when omitted and sets both `ipv4.nat` and `ipv6.nat` on
-  the bridge. `nat: false` yields an air-gapped bridge: instances still receive
-  addresses from the bridge and can reach each other and the gateway, but have no
-  NATed route off the host. Both families must be closed together, because LXD
-  auto-assigns an IPv6 subnet with NAT enabled — disabling only IPv4 NAT would leave
-  outbound IPv6 working. DART does not set `ipv6.address`, so LXD still auto-assigns
-  an IPv6 subnet; only NAT is disabled.
-- Only the IPv4 subnet and gateway are configurable. There is no field for an IPv6
-  subnet, DNS, or other bridge options.
+- `nat` defaults to `true` when omitted and sets `ipv4.nat` on the bridge, and
+  `ipv6.nat` when the bridge has IPv6. `nat: false` yields an air-gapped bridge:
+  instances still receive addresses from the bridge and can reach each other and
+  the gateway, but have no NATed route off the host. On a bridge with IPv6 both
+  families are closed together, because LXD enables IPv6 NAT by default, so
+  disabling only IPv4 NAT would leave outbound IPv6 working.
+- `ipv6` sets the bridge's `ipv6.address`: `none` (no IPv6, the default), `auto`
+  (LXD picks a random /64), or the bridge's own address with a prefix length, such
+  as `fd42::1/64`. Any other value is rejected when the suite loads. With `none`,
+  `ipv6.nat` isn't set.
+- A node's IPv6 `ip:` on a suite network needs that network to set `ipv6:` to an
+  explicit address with a prefix length. `auto` doesn't work, because LXD picks a
+  random /64 that a fixed address can't be inside. DART then also sets
+  `ipv6.dhcp.stateful: "true"` on the bridge, which LXD needs to hand out a fixed
+  IPv6 address.
+- A node's `ip:` on a suite network is checked when the suite loads. An IPv4
+  address must be inside the network's `subnet` and must not be its `gateway`. An
+  IPv6 address must be inside the network's `ipv6` prefix and must not be the
+  bridge's own address. The error points at the node's `ip:` line.
+- **Behaviour change:** suite bridges used to get IPv6 from LXD's default (`auto`)
+  whatever the suite said. They now have no IPv6 unless the entry sets `ipv6:`.
+  The reason is that a bridge with IPv6 sends router advertisements. A container's
+  interfaces come up before its network config is applied, so it takes a default
+  route from every bridge it's on, including the secondary ones, and that route
+  lingers for about 30 minutes. A suite that relies on IPv6 should set `ipv6: auto`,
+  or `ipv6: <address>/<prefix>` when nodes use IPv6 `ip:` addresses. Before this
+  change an IPv6 `ip:` never worked: LXD refused to create the instance with
+  `Cannot specify "ipv6.address" when DHCP or "ipv6.dhcp.stateful" are disabled`.
+- Only the subnet, gateway, NAT and IPv6 address are configurable. There is no
+  field for DNS or other bridge options.
 
 **Profile devices:**
 

@@ -574,7 +574,7 @@ func (d *LxdNode) Setup() error {
 	devices := make(map[string]map[string]string)
 	for i, netOpts := range d.options.Networks {
 		// Use eth0, eth1, etc. naming to override default profile NIC devices
-		deviceName := fmt.Sprintf("eth%d", i)
+		deviceName := nicDeviceName(i)
 		deviceConfig := map[string]string{
 			"type":    "nic",
 			"network": netOpts.Name,
@@ -611,7 +611,16 @@ func (d *LxdNode) Setup() error {
 			return err
 		}
 	}
+	// A node on several networks needs DHCP on every NIC, which cloud
+	// images do not turn on beyond the first
+	networkConfig, err := nicAddressing(d.options, d.instanceName(), devices)
+	if err != nil {
+		return helpers.WrapError(err.Error())
+	}
 	instanceConfig := buildInstanceConfig(d.options.Config, d.console)
+	if networkConfig != "" {
+		instanceConfig[networkConfigKey(d.client.HasExtension(cloudInitExtension))] = networkConfig
+	}
 
 	// Empty instances are created without a source so they boot from their devices
 	source := api.InstanceSource{
