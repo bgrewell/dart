@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/pkg/ifaces"
 )
@@ -30,6 +31,7 @@ const (
 	TypeFileFetch    = "file_fetch"
 	TypeFileTemplate = "file_template"
 	TypeSnapshot     = "snapshot"
+	TypeConsole      = "console"
 )
 
 // BaseStep provides a common structure for all step types.
@@ -82,6 +84,27 @@ var stepFactories = map[string]stepFactory{
 	TypeFileFetch:    newFileFetchStep,
 	TypeFileTemplate: newFileTemplateStep,
 	TypeSnapshot:     newSnapshotStep,
+	TypeConsole:      newConsoleStep,
+}
+
+// CreateOption configures CreateSteps.
+type CreateOption func(*createOptions)
+
+type createOptions struct {
+	artifacts artifacts.Store
+}
+
+// WithArtifactStore gives steps that save artifacts, such as console
+// screenshots, somewhere to save them.
+func WithArtifactStore(store artifacts.Store) CreateOption {
+	return func(o *createOptions) { o.artifacts = store }
+}
+
+// artifactUser is implemented by steps that save artifacts. CreateSteps
+// hands them the store after construction, so factories keep one
+// signature.
+type artifactUser interface {
+	useArtifactStore(artifacts.Store)
 }
 
 // CreateSteps constructs a slice of executable Steps based on provided configuration.
@@ -89,7 +112,11 @@ var stepFactories = map[string]stepFactory{
 // Each step configuration is resolved to its target node and handed to the
 // factory registered for its type. Factories validate their options and
 // return config errors with source locations for malformed input.
-func CreateSteps(configs []*config.StepConfig, nodes map[string]ifaces.Node) ([]ifaces.Step, error) {
+func CreateSteps(configs []*config.StepConfig, nodes map[string]ifaces.Node, opts ...CreateOption) ([]ifaces.Step, error) {
+	var o createOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	var steps []ifaces.Step
 
 	for _, c := range configs {
@@ -122,6 +149,9 @@ func CreateSteps(configs []*config.StepConfig, nodes map[string]ifaces.Node) ([]
 		}
 		if len(unknown) > 0 {
 			return nil, unknownOptionError(c, unknown, accepted)
+		}
+		if user, ok := step.(artifactUser); ok {
+			user.useArtifactStore(o.artifacts)
 		}
 		steps = append(steps, step)
 	}

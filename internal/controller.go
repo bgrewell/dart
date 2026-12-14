@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/eval"
 	"github.com/bgrewell/dart/internal/execution"
@@ -87,6 +88,14 @@ type TestController struct {
 	teardownOnly      bool
 	until             string
 	untilBehavior     string
+	artifacts         artifacts.Store
+}
+
+// SetArtifactStore sets where steps and tests save artifacts such as
+// console screenshots. Nil leaves them without a store, which fails only
+// the actions that need one.
+func (tc *TestController) SetArtifactStore(store artifacts.Store) {
+	tc.artifacts = store
 }
 
 // SetReports configures machine-readable result outputs written after the
@@ -220,20 +229,38 @@ func (tc *TestController) createStepsAndTests(store facts.FactStore) error {
 	}
 
 	// Create step and test objects
-	tc.Setup, err = steptypes.CreateSteps(tc.SetupConfigs, tc.Nodes)
+	tc.Setup, err = steptypes.CreateSteps(tc.SetupConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
 	if err != nil {
 		return err
 	}
-	tc.Teardown, err = steptypes.CreateSteps(tc.TeardownConfigs, tc.Nodes)
+	tc.Teardown, err = steptypes.CreateSteps(tc.TeardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
 	if err != nil {
 		return err
 	}
-	tc.Tests, err = testtypes.CreateTests(tc.TestConfigs, tc.Nodes)
+	tc.Tests, err = testtypes.CreateTests(tc.TestConfigs, tc.Nodes, testtypes.WithArtifactStore(tc.artifacts))
 	if err != nil {
 		return err
 	}
 
-	return nil
+	// Two saves under one name would only collide when the second one
+	// runs, possibly hours in; catch it before anything starts
+	return CheckArtifactNames(tc.Setup, tc.Tests, tc.Teardown)
+}
+
+// CheckArtifactNames reports an artifact name claimed twice across setup,
+// tests and teardown, in run order, at the second claim.
+func CheckArtifactNames(setup []ifaces.Step, tests []ifaces.Test, teardown []ifaces.Step) error {
+	items := make([]any, 0, len(setup)+len(tests)+len(teardown))
+	for _, s := range setup {
+		items = append(items, s)
+	}
+	for _, t := range tests {
+		items = append(items, t)
+	}
+	for _, s := range teardown {
+		items = append(items, s)
+	}
+	return artifacts.CheckUnique(items...)
 }
 
 func (tc *TestController) Run() error {
@@ -313,7 +340,7 @@ func (tc *TestController) Run() error {
 		if err != nil {
 			return fmt.Errorf("processing teardown templates: %w", err)
 		}
-		tc.Teardown, err = steptypes.CreateSteps(teardownConfigs, tc.Nodes)
+		tc.Teardown, err = steptypes.CreateSteps(teardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
 		if err != nil {
 			return err
 		}

@@ -1,10 +1,12 @@
 package nodetypes
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/bgrewell/dart/internal/console"
 	"github.com/bgrewell/dart/internal/execution"
 	"github.com/bgrewell/dart/pkg/ifaces"
 )
@@ -18,6 +20,10 @@ const (
 	CapabilityReboot           Capability = "reboot"
 	CapabilitySnapshot         Capability = "snapshot"
 	CapabilityNetworkInspector Capability = "network inspection"
+	// CapabilityConsole marks types that implement ifaces.ConsoleCapable.
+	// A node of such a type has a usable console only when its options
+	// turn it on; see ConsoleOptedIn.
+	CapabilityConsole Capability = "console"
 )
 
 // nodeCapabilities records which node types implement which capability.
@@ -34,6 +40,9 @@ var nodeCapabilities = map[Capability]map[string]bool{
 	},
 	CapabilityNetworkInspector: {
 		"docker": true, "lxd": true, "lxd-vm": true,
+	},
+	CapabilityConsole: {
+		"lxd": true, "lxd-vm": true,
 	},
 }
 
@@ -53,14 +62,33 @@ func SupportingTypes(capability Capability) string {
 	return strings.Join(types, ", ")
 }
 
+// ConsoleOptedIn reports whether a node's options turn its console on. Only
+// node types with CapabilityConsole have the option.
+func ConsoleOptedIn(nodeType string, options map[string]interface{}) bool {
+	if !Supports(nodeType, CapabilityConsole) {
+		return false
+	}
+	var opts LxdNodeOpts
+	if err := decodeNodeOptions(options, &opts); err != nil {
+		return false
+	}
+	return opts.Console.enabled()
+}
+
 // NewCheckNode returns a stand-in node for --check that implements exactly
-// the capabilities the named type really has. A stand-in that implements
-// more would pass a suite the run rejects; one that implements fewer would
-// reject a suite the run accepts. Both happened.
-func NewCheckNode(nodeType string) ifaces.Node {
+// the capabilities the named type really has, with options-dependent
+// behaviour (whether the console is on) taken from options. A stand-in that
+// implements more would pass a suite the run rejects; one that implements
+// fewer would reject a suite the run accepts. Both happened.
+func NewCheckNode(nodeType string, options map[string]interface{}) ifaces.Node {
 	base := checkNode{MockNode: NewMockNode()}
 
 	switch {
+	case Supports(nodeType, CapabilityConsole):
+		return &checkNodeConsole{
+			checkNodeRebootSnapshot: checkNodeRebootSnapshot{checkNodeReboot: checkNodeReboot{checkNode: base}},
+			enabled:                 ConsoleOptedIn(nodeType, options),
+		}
 	case Supports(nodeType, CapabilityReboot) && Supports(nodeType, CapabilitySnapshot):
 		return &checkNodeRebootSnapshot{checkNodeReboot: checkNodeReboot{checkNode: base}}
 	case Supports(nodeType, CapabilityReboot):
@@ -103,3 +131,19 @@ func (c *checkNodeRebootSnapshot) Snapshot(name string, stateful bool) error { r
 func (c *checkNodeRebootSnapshot) RestoreSnapshot(name string, stateful bool) error { return nil }
 
 func (c *checkNodeRebootSnapshot) DeleteSnapshot(name string) error { return nil }
+
+// checkNodeConsole stands in for an lxd node, which has every capability
+// above and a console that its options may turn on.
+type checkNodeConsole struct {
+	checkNodeRebootSnapshot
+	enabled  bool
+	redactor console.Redactor
+}
+
+func (c *checkNodeConsole) ConsoleEnabled() bool { return c.enabled }
+
+func (c *checkNodeConsole) ConsoleRedactor() *console.Redactor { return &c.redactor }
+
+func (c *checkNodeConsole) OpenConsole() (ifaces.ConsoleSession, error) {
+	return nil, errors.New("the console is not available under --check")
+}

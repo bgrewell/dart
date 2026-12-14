@@ -108,11 +108,21 @@ func ValidateNodeOptions(cfg *config.NodeConfig) error {
 			}
 		}
 	case "lxd", "lxd-vm":
+		// Checked before the decode, whose type errors are less readable
+		if err := validateConsoleKeys(cfg.Options["console"]); err != nil {
+			return err
+		}
 		var opts LxdNodeOpts
 		if err := decodeNodeOptions(cfg.Options, &opts); err != nil {
 			return err
 		}
 		if err := opts.validate(); err != nil {
+			return err
+		}
+		if cfg.Type == "lxd-vm" {
+			opts.InstanceType = string(lxd.InstanceTypeVM)
+		}
+		if err := opts.validateConsole(); err != nil {
 			return err
 		}
 		for _, network := range opts.Networks {
@@ -199,6 +209,40 @@ func validateOptionNames(cfg *config.NodeConfig) error {
 
 	return fmt.Errorf("unknown option %q for a %s node (accepted: %s)",
 		unknown[0], cfg.Type, strings.Join(accepted, ", "))
+}
+
+// validateConsoleKeys rejects misspelled keys inside an lxd node's console
+// block, which the decode would otherwise drop: `qmp_enabled: true` would
+// read as an enabled console while nothing turned it on.
+func validateConsoleKeys(raw interface{}) error {
+	if raw == nil {
+		return nil
+	}
+	block, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("console must be a map such as {qmp: true} (got %T)", raw)
+	}
+	known := optionKeysOf(LxdConsoleOpts{})
+	for _, key := range sortedMapKeys(block) {
+		if !known[key] {
+			accepted := make([]string, 0, len(known))
+			for k := range known {
+				accepted = append(accepted, k)
+			}
+			sort.Strings(accepted)
+			return fmt.Errorf("unknown console option %q (accepted: %s)", key, strings.Join(accepted, ", "))
+		}
+	}
+	return nil
+}
+
+func sortedMapKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // validateNetworkAttachments checks the docker node-level networks list. A

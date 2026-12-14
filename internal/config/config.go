@@ -92,6 +92,9 @@ type StepConfig struct {
 	// about one option marks that option's line rather than the start of
 	// the enclosing block.
 	OptionLocs map[string]SourceLocation `json:"-" yaml:"-"`
+	// Expanded is set on each copy made when one step entry names several
+	// nodes, so per-node outputs such as screenshots can be told apart.
+	Expanded bool `json:"-" yaml:"-"`
 }
 
 // StepDetails is the details of a single step
@@ -145,6 +148,9 @@ type TestConfig struct {
 	// about one option marks that option's line rather than the start of
 	// the enclosing block.
 	OptionLocs map[string]SourceLocation `json:"-" yaml:"-"`
+	// Expanded is set on each copy made when one test entry names several
+	// nodes, so per-node outputs such as screenshots can be told apart.
+	Expanded bool `json:"-" yaml:"-"`
 }
 
 // RetryConfig configures eventually-consistent retry for a test.
@@ -701,6 +707,7 @@ func expandStepConfigs(configs []*StepConfig) []*StepConfig {
 					Loc:        cfg.Loc,
 					NodeLoc:    cfg.NodeLoc,
 					OptionLocs: cfg.OptionLocs,
+					Expanded:   true,
 				}
 				expanded = append(expanded, newCfg)
 			}
@@ -742,6 +749,7 @@ func expandTestConfigs(configs []*TestConfig) []*TestConfig {
 					NodeLoc:    cfg.NodeLoc,
 					TypeLoc:    cfg.TypeLoc,
 					OptionLocs: cfg.OptionLocs,
+					Expanded:   true,
 				}
 				expanded = append(expanded, newCfg)
 			}

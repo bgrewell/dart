@@ -98,6 +98,11 @@ type Wrapper struct {
 	instanceNamesToId map[string]string
 	projectName       string
 	runtime           platform.Runtime
+	// socketPath is the unix socket connected to; empty for the client's
+	// default socket or a remote connection.
+	socketPath string
+	// remote is set when the connection is HTTPS rather than a unix socket.
+	remote bool
 }
 
 // Connect establishes a connection to the LXD server
@@ -111,7 +116,9 @@ func (w *Wrapper) Connect(opts *ConnectionOptions) error {
 	} else if opts.UnixSocket != "" {
 		// Use specified Unix socket
 		server, err = lxd.ConnectLXDUnix(opts.UnixSocket, nil)
+		w.socketPath = opts.UnixSocket
 	} else if opts.HTTPSAddress != "" {
+		w.remote = true
 		// Use HTTPS connection
 		args := &lxd.ConnectionArgs{}
 		if opts.ClientCert != "" && opts.ClientKey != "" {
@@ -148,6 +155,18 @@ func (w *Wrapper) Name() string {
 // GetServer returns the underlying LXD instance server
 func (w *Wrapper) GetServer() lxd.InstanceServer {
 	return w.server
+}
+
+// SocketPath returns the unix socket the wrapper connected to, or "" when it
+// used the client's default socket or a remote connection.
+func (w *Wrapper) SocketPath() string {
+	return w.socketPath
+}
+
+// IsRemote reports whether the wrapper connects over HTTPS rather than a
+// local unix socket.
+func (w *Wrapper) IsRemote() bool {
+	return w.remote
 }
 
 // GetRuntime returns the detected container runtime (LXD or Incus)
