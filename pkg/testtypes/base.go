@@ -13,6 +13,7 @@ import (
 	"github.com/bgrewell/dart/internal/eval"
 	"github.com/bgrewell/dart/internal/execution"
 	"github.com/bgrewell/dart/internal/formatters"
+	resultdetails "github.com/bgrewell/dart/internal/results"
 	"github.com/bgrewell/dart/pkg/ifaces"
 	"github.com/bgrewell/dart/pkg/nodetypes"
 )
@@ -308,6 +309,11 @@ func (t *BaseTest) attempt(produce func() (*execution.ExecutionResult, error)) (
 	passed := make([]bool, 0, len(names))
 	for _, name := range names {
 		result := t.evaluations[name].Verify(testResult)
+		// Details quoting the node's output lose the values typed
+		// sensitively on its console before anything reports them
+		if text, ok := result.Details.(resultdetails.Redactable); ok {
+			text.Redact(func(s string) string { return ifaces.RedactOutput(t.node, s) })
+		}
 		passed = append(passed, result.Passed)
 		results[name] = result
 	}

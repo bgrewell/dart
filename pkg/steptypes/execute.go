@@ -140,9 +140,7 @@ func (s *ExecuteStep) runCommands(session *capture.Session) error {
 			return err
 		}
 		if result.ExitCode != 0 {
-			stderr, _ := result.StderrBytes()
-			return fmt.Errorf("command failed with exit code %d: %s",
-				result.ExitCode, strings.TrimSpace(string(stderr)))
+			return commandFailed(s.node, result)
 		}
 	}
 	return nil

@@ -57,8 +57,13 @@ type StandardFormatter struct {
 	out             io.Writer
 }
 
+// PrintError prints err at the detail indent. Every line of a multi-line
+// message, such as a command's output, gets the indent.
 func (sf *StandardFormatter) PrintError(err error) {
-	fmt.Fprintf(sf.out, "%s%s\n", strings.Repeat(" ", sf.detailIndent-sf.indent), valueFailColor.Sprint(err.Error()))
+	indent := strings.Repeat(" ", sf.detailIndent-sf.indent)
+	for _, line := range strings.Split(err.Error(), "\n") {
+		sf.writef("%s%s\n", indent, valueFailColor.Sprint(line))
+	}
 }
 
 func (sf *StandardFormatter) PrintPass(name string, details interface{}) {
@@ -75,9 +80,28 @@ func (sf *StandardFormatter) PrintFail(name string, details interface{}) {
 	case *results.ResultIntMatchFail:
 		fmt.Fprintf(sf.out, "%s%s: %d\n", strings.Repeat(" ", sf.detailIndent), labelFailColor.Sprint("Expected"), d.Expected)
 		fmt.Fprintf(sf.out, "%s%s: %d\n", strings.Repeat(" ", sf.detailIndent), labelFailColor.Sprint("Actual"), d.Actual)
+	case *results.ResultExitCodeFail:
+		pad := strings.Repeat(" ", sf.detailIndent)
+		sf.writef("%s%s: %s\n", pad, labelFailColor.Sprint("Expected"), d.Expected)
+		sf.writef("%s%s: %d\n", pad, labelFailColor.Sprint("Actual"), d.Actual)
+		output := d.Output
+		if output == "" {
+			output = "(none)"
+		}
+		lines := strings.Split(output, "\n")
+		sf.writef("%s%s: %s\n", pad, labelFailColor.Sprint("Output"), lines[0])
+		for _, line := range lines[1:] {
+			sf.writef("%s%s\n", pad+strings.Repeat(" ", len("Output: ")), line)
+		}
 	default:
 		sf.printDetails(details)
 	}
+}
+
+// writef writes to the formatter's output. A failed terminal write leaves
+// nothing to report it to, so its error is dropped.
+func (sf *StandardFormatter) writef(format string, args ...interface{}) {
+	_, _ = fmt.Fprintf(sf.out, format, args...)
 }
 
 // printDetails renders a detail value of any type; unknown types render via

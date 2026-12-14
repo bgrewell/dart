@@ -308,8 +308,9 @@ func (w *Wrapper) Setup() (err error) {
 		}
 		if !adopt {
 			projectConfig := suiteProjectConfig(w.cfg.Project.Config)
+			// CreateProject's error names the project already
 			if err := CreateProject(ctx, w.server, projectName, projectConfig, w.cfg.Project.Description); err != nil {
-				return fmt.Errorf("failed to create project %s: %w", projectName, err)
+				return err
 			}
 			undo = append(undo, func() error {
 				return DeleteProject(ctx, unscoped.UseProject(DefaultProject), projectName)
@@ -491,8 +492,9 @@ func (w *Wrapper) CreateInstance(name, image string, instanceType InstanceType, 
 		opt(cfg)
 	}
 
+	// CreateInstance's error names the instance already
 	if err := CreateInstance(ctx, w.server, cfg); err != nil {
-		return fmt.Errorf("could not create instance: %w", err)
+		return err
 	}
 
 	w.instanceNamesToId[name] = name
@@ -541,8 +543,9 @@ func (w *Wrapper) RemoveInstance(name string) error {
 // CreateBridgeNetwork takes it.
 func (w *Wrapper) CreateNetwork(name string, subnet string, gateway string, nat bool, ipv6 BridgeIPv6) error {
 	ctx := context.Background()
+	// Every error from CreateBridgeNetwork names the network already
 	if err := CreateBridgeNetwork(ctx, w.server, name, subnet, gateway, nat, ipv6); err != nil {
-		return fmt.Errorf("could not create network: %w", err)
+		return err
 	}
 	w.networkNamesToId[name] = name
 	return nil

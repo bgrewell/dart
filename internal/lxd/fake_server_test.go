@@ -259,3 +259,14 @@ func TestFakeNotFoundIsNotFound(t *testing.T) {
 		t.Fatal("fake not-found errors must satisfy IsNotFound")
 	}
 }
+
+// CreateInstance records the call and fails only by injection; the fake
+// keeps no instances.
+func (v *fakeView) CreateInstance(req api.InstancesPost) (lxd.Operation, error) {
+	v.st.mu.Lock()
+	defer v.st.mu.Unlock()
+	if err := v.st.record("CreateInstance", req.Name); err != nil {
+		return nil, err
+	}
+	return fakeOp{}, nil
+}

@@ -2,6 +2,7 @@ package steptypes
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -137,18 +138,24 @@ func shellQuote(s string) string {
 }
 
 // execChecked runs a command on a node and converts a non-zero exit code
-// into an error carrying the command's stderr.
+// into an error carrying the command's output.
 func execChecked(node ifaces.Node, command string) (*execution.ExecutionResult, error) {
 	result, err := node.Execute(command)
 	if err != nil {
 		return nil, err
 	}
 	if result.ExitCode != 0 {
-		stderr, _ := result.StderrBytes()
-		return result, fmt.Errorf("command failed with exit code %d: %s",
-			result.ExitCode, strings.TrimSpace(string(stderr)))
+		return result, commandFailed(node, result)
 	}
 	return result, nil
+}
+
+// commandFailed is the error for a command on node that exited non-zero:
+// the exit code and an excerpt of its output (stderr, else stdout), with
+// the values typed sensitively on the node's console redacted.
+func commandFailed(node ifaces.Node, result *execution.ExecutionResult) error {
+	output := ifaces.RedactOutput(node, execution.FailureOutput(result))
+	return errors.New(execution.ExitFailure(result.ExitCode, execution.Excerpt(output)))
 }
 
 func (o execFileOps) ReadFile(p string) (string, error) {
