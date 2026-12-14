@@ -90,6 +90,9 @@ type TestController struct {
 	until             string
 	untilBehavior     string
 	artifacts         artifacts.Store
+	// recorder wraps artifacts for the current Run, building its manifest;
+	// nil when no store is set.
+	recorder *artifacts.Recorder
 	// resume is the checkpoint a --resume run starts from; nil otherwise.
 	resume *config.ResumePoint
 	// cleanup is the --cleanup mode; empty means CleanupCreated.
@@ -465,22 +468,68 @@ func (tc *TestController) createStepsAndTests(store facts.FactStore) error {
 	}
 
 	// Create step and test objects
-	tc.Setup, err = steptypes.CreateSteps(tc.SetupConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
+	tc.Setup, err = steptypes.CreateSteps(tc.SetupConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifactStore()))
 	if err != nil {
 		return err
 	}
-	tc.Teardown, err = steptypes.CreateSteps(tc.TeardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
+	tc.Teardown, err = steptypes.CreateSteps(tc.TeardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifactStore()))
 	if err != nil {
 		return err
 	}
-	tc.Tests, err = testtypes.CreateTests(tc.TestConfigs, tc.Nodes, testtypes.WithArtifactStore(tc.artifacts))
+	tc.Tests, err = testtypes.CreateTests(tc.TestConfigs, tc.Nodes, testtypes.WithArtifactStore(tc.artifactStore()))
 	if err != nil {
 		return err
 	}
 
 	// Two saves under one name would only collide when the second one
 	// runs, possibly hours in; catch it before anything starts
-	return CheckArtifactNames(tc.Setup, tc.Tests, tc.Teardown)
+	if err := CheckArtifactNames(tc.Setup, tc.Tests, tc.Teardown); err != nil {
+		return err
+	}
+	tc.reserveDocIDs(tc.Setup, tc.Tests, tc.Teardown)
+	return nil
+}
+
+// reserveDocIDs sets aside every doc id the run's steps and tests carry,
+// before any runs, so their entry directories keep exactly those names.
+func (tc *TestController) reserveDocIDs(setup []ifaces.Step, tests []ifaces.Test, teardown []ifaces.Step) {
+	if tc.recorder == nil {
+		return
+	}
+	for _, d := range docIDs(setup, tests, teardown) {
+		tc.recorder.Reserve(d.id)
+	}
+}
+
+// docEntry is a doc id with what carries it.
+type docEntry struct {
+	id    string
+	owner string
+}
+
+// docIDs lists the doc ids of steps and tests, resolved for their nodes.
+func docIDs(setup []ifaces.Step, tests []ifaces.Test, teardown []ifaces.Step) []docEntry {
+	var out []docEntry
+	add := func(item any, owner, node string) {
+		d, ok := item.(documented)
+		if !ok {
+			return
+		}
+		doc, expanded := d.DocItem()
+		if doc != nil {
+			out = append(out, docEntry{config.DocID(doc, node, expanded), owner})
+		}
+	}
+	for _, s := range setup {
+		add(s, fmt.Sprintf("step %q", s.Title()), s.NodeName())
+	}
+	for _, t := range tests {
+		add(t, fmt.Sprintf("test %q", t.Name()), t.NodeName())
+	}
+	for _, s := range teardown {
+		add(s, fmt.Sprintf("step %q", s.Title()), s.NodeName())
+	}
+	return out
 }
 
 // CheckArtifactNames reports an artifact name claimed twice across setup,
@@ -496,10 +545,39 @@ func CheckArtifactNames(setup []ifaces.Step, tests []ifaces.Test, teardown []ifa
 	for _, s := range teardown {
 		items = append(items, s)
 	}
-	return artifacts.CheckUnique(items...)
+	if err := artifacts.CheckUnique(items...); err != nil {
+		return err
+	}
+
+	// A doc id names a directory beside the screenshots, so it must not be
+	// a screenshot's file name
+	files := map[string]artifacts.Ref{}
+	for _, item := range items {
+		if p, ok := item.(artifacts.Producer); ok {
+			for _, ref := range p.ArtifactRefs() {
+				files[ref.ID+".png"] = ref
+			}
+		}
+	}
+	for _, d := range docIDs(setup, tests, teardown) {
+		if ref, clash := files[d.id]; clash {
+			return &config.ConfigError{
+				Message:  fmt.Sprintf("doc id %q of %s is the file name of screenshot %q in %s; doc ids name directories beside the screenshots", d.id, d.owner, ref.ID, ref.Owner),
+				Location: ref.Loc,
+			}
+		}
+	}
+	return nil
 }
 
 func (tc *TestController) Run() error {
+	// Every run records its entries afresh; the manifest is written however
+	// the run ends, so a failed run still says what it produced
+	tc.recorder = nil
+	if tc.artifacts != nil {
+		tc.recorder = artifacts.NewRecorder(tc.artifacts, tc.Suite, tc.reportIteration, nil)
+		defer tc.writeManifest()
+	}
 
 	// Tag filters shape the test list before anything references it
 	tc.applyTagFilters()
@@ -562,10 +640,11 @@ func (tc *TestController) Run() error {
 		if err != nil {
 			return fmt.Errorf("processing teardown templates: %w", err)
 		}
-		tc.Teardown, err = steptypes.CreateSteps(teardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifacts))
+		tc.Teardown, err = steptypes.CreateSteps(teardownConfigs, tc.Nodes, steptypes.WithArtifactStore(tc.artifactStore()))
 		if err != nil {
 			return err
 		}
+		tc.reserveDocIDs(nil, nil, tc.Teardown)
 
 		// Compute test column width
 		tc.setFormattingWidths()
@@ -586,7 +665,10 @@ func (tc *TestController) Run() error {
 
 		for _, step := range tc.Teardown {
 			f := tc.formatter.StartTask(step.Title(), step.NodeName(), "running")
-			if err := step.Run(f); err != nil {
+			tc.beginEntry(artifacts.PhaseTeardown, step.Title(), step.NodeName(), step)
+			err := step.Run(f)
+			tc.endEntry(err != nil, "")
+			if err != nil {
 				f.Error()
 				report(fmt.Errorf("running teardown step %q: %w", step.Title(), err))
 			}
@@ -752,6 +834,7 @@ func (tc *TestController) Run() error {
 					f.Complete()
 				}
 				tc.formatter.PrintSkip(step.Title(), tc.resumeSkipReason())
+				tc.skipEntry(artifacts.PhaseSetup, step.Title(), step.NodeName(), step, tc.resumeSkipReason())
 				if tc.until != "" && step.Title() == tc.until {
 					untilReachedInSetup = true
 					break
@@ -761,7 +844,9 @@ func (tc *TestController) Run() error {
 		stepRetry:
 			for {
 				f := tc.formatter.StartTask(step.Title(), step.NodeName(), "running")
+				tc.beginEntry(artifacts.PhaseSetup, step.Title(), step.NodeName(), step)
 				err := step.Run(f)
+				tc.endEntry(err != nil, "")
 				if err != nil {
 					f.Error()
 					tc.formatter.PrintError(err)
@@ -828,6 +913,8 @@ func (tc *TestController) Run() error {
 		// error in the condition itself fails the run.
 		skip, skipReason, skipErr := test.ShouldSkip()
 		if skipErr != nil {
+			tc.beginEntry(artifacts.PhaseTest, test.Name(), test.NodeName(), test)
+			tc.endEntry(true, "")
 			f.Error()
 			tc.formatter.PrintFail(test.Name(), skipErr.Error())
 			records = append(records, report.TestRecord{
@@ -838,6 +925,7 @@ func (tc *TestController) Run() error {
 		}
 		if skip {
 			f.Skip()
+			tc.skipEntry(artifacts.PhaseTest, test.Name(), test.NodeName(), test, skipReason)
 			skippedTests++
 			records = append(records, report.TestRecord{
 				Name: test.Name(), Node: test.NodeName(),
@@ -854,7 +942,9 @@ func (tc *TestController) Run() error {
 		}
 
 		testStart := time.Now()
+		tc.beginEntry(artifacts.PhaseTest, test.Name(), test.NodeName(), test)
 		results, runErr := test.Run(f)
+		tc.endEntry(runErr != nil || !allPassed(results), "")
 		record := report.TestRecord{
 			Name: test.Name(), Node: test.NodeName(), Duration: time.Since(testStart),
 		}
@@ -945,7 +1035,9 @@ func (tc *TestController) Run() error {
 	if len(tc.Teardown) > 0 {
 		for _, step := range tc.Teardown {
 			f := tc.formatter.StartTask(step.Title(), step.NodeName(), "running")
+			tc.beginEntry(artifacts.PhaseTeardown, step.Title(), step.NodeName(), step)
 			err := step.Run(f)
+			tc.endEntry(err != nil, "")
 			if err != nil {
 				return err
 			}
@@ -1003,6 +1095,89 @@ func (tc *TestController) Run() error {
 	return nil
 }
 
+// documented is implemented by steps and tests that can carry a doc block.
+type documented interface {
+	DocItem() (*config.DocConfig, bool)
+}
+
+// artifactStore is the store steps and tests save through: the run's
+// recorder, or the plain store outside Run.
+func (tc *TestController) artifactStore() artifacts.Store {
+	if tc.recorder != nil {
+		return tc.recorder
+	}
+	return tc.artifacts
+}
+
+// entryItem describes a step or test for the artifacts manifest.
+func entryItem(phase artifacts.Phase, name, node string, item any) artifacts.Item {
+	entry := artifacts.Item{Phase: phase, Name: name, Node: node}
+	if d, ok := item.(documented); ok {
+		entry.Doc, entry.Expanded = d.DocItem()
+	}
+	return entry
+}
+
+// beginEntry starts the manifest entry of a step or test about to run;
+// artifacts saved until endEntry belong to it.
+func (tc *TestController) beginEntry(phase artifacts.Phase, name, node string, item any) {
+	if tc.recorder != nil {
+		tc.recorder.Begin(entryItem(phase, name, node, item))
+	}
+}
+
+// endEntry finishes the entry beginEntry started.
+func (tc *TestController) endEntry(failed bool, skipReason string) {
+	if tc.recorder == nil {
+		return
+	}
+	status := artifacts.StatusPassed
+	if failed {
+		status = artifacts.StatusFailed
+	}
+	tc.recorder.End(status, skipReason)
+}
+
+// skipEntry records a step or test that did not run.
+func (tc *TestController) skipEntry(phase artifacts.Phase, name, node string, item any, reason string) {
+	if tc.recorder != nil {
+		tc.recorder.Skip(entryItem(phase, name, node, item), reason)
+	}
+}
+
+// allPassed reports whether every check in results passed; no checks is
+// a pass.
+func allPassed(results map[string]*eval.EvaluateResult) bool {
+	for _, result := range results {
+		if result == nil || !result.Passed || result.Err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// writeManifest writes the run's artifacts manifest. Failing to write it
+// is reported but does not change the run's outcome.
+func (tc *TestController) writeManifest() {
+	if tc.recorder == nil {
+		return
+	}
+	if _, err := tc.recorder.WriteManifest(); err != nil {
+		tc.formatter.PrintError(fmt.Errorf("writing the artifacts manifest: %w", err))
+	}
+}
+
+// addArtifacts puts the run's manifest entries into a report.
+func (tc *TestController) addArtifacts(r *report.Report) {
+	if tc.recorder == nil {
+		return
+	}
+	if entries := tc.recorder.Entries(); len(entries) > 0 {
+		r.ArtifactsDir = tc.recorder.Dir()
+		r.Artifacts = entries
+	}
+}
+
 // writeAbortReports best-effort writes reports when the run aborts early:
 // a CI job that stops on error still needs a result file — a missing file
 // reads as "no results" rather than "failed". Totals derive from the
@@ -1013,6 +1188,7 @@ func (tc *TestController) writeAbortReports(records []report.TestRecord, suiteSt
 		return
 	}
 	r := report.FromRecords(tc.Suite, records, time.Since(suiteStart))
+	tc.addArtifacts(r)
 	for _, spec := range tc.reports {
 		if err := report.Write(tc.iterationSpec(spec), r); err != nil {
 			fmt.Printf("Warning: writing %s report to %s: %s\n", spec.Format, spec.Path, err)
@@ -1028,6 +1204,7 @@ func (tc *TestController) writeReports(records []report.TestRecord, elapsed time
 		return nil
 	}
 	r := report.FromRecords(tc.Suite, records, elapsed)
+	tc.addArtifacts(r)
 	for _, spec := range tc.reports {
 		if err := report.Write(tc.iterationSpec(spec), r); err != nil {
 			return fmt.Errorf("writing %s report to %s: %w", spec.Format, spec.Path, err)

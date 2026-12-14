@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/bgrewell/dart/internal/artifacts"
+	"github.com/bgrewell/dart/internal/capture"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/eval"
 	"github.com/bgrewell/dart/internal/execution"
 	"github.com/bgrewell/dart/internal/formatters"
 	"github.com/bgrewell/dart/pkg/ifaces"
+	"github.com/bgrewell/dart/pkg/nodetypes"
 )
 
 const (
@@ -98,6 +100,14 @@ type BaseTest struct {
 	// file, for problems found after construction.
 	loc        config.SourceLocation
 	optionLocs map[string]config.SourceLocation
+	// doc is the test's doc block, or nil.
+	doc *config.DocConfig
+}
+
+// DocItem returns the test's doc block, nil when it has none, and whether
+// the test was expanded from an entry naming several nodes.
+func (t *BaseTest) DocItem() (*config.DocConfig, bool) {
+	return t.doc, t.expanded
 }
 
 func (t *BaseTest) Name() string {
@@ -150,6 +160,19 @@ func (t *BaseTest) ShouldSkip() (skip bool, reason string, err error) {
 // test outcome isn't lost, but it still aborts the run since the system
 // state is unknown at that point.
 func (t *BaseTest) runProducer(produce func() (*execution.ExecutionResult, error), updater formatters.TestCompleter) (results map[string]*eval.EvaluateResult, err error) {
+	return t.runProducerWith(produce, nil, updater)
+}
+
+// artifactsCheck is the check a test fails when its artifacts patterns
+// matched nothing.
+const artifactsCheck = "artifacts"
+
+// runProducerWith is runProducer with collect, when non-nil, run once after
+// the last attempt and before the teardown commands. A check collect
+// returns is added to the results, so a failed collection fails the test
+// as a failed evaluation does; an error from it is an error of the test.
+func (t *BaseTest) runProducerWith(produce func() (*execution.ExecutionResult, error),
+	collect func() (*eval.EvaluateResult, error), updater formatters.TestCompleter) (results map[string]*eval.EvaluateResult, err error) {
 
 	// Run pre-execute commands; a failure here fails the test before it runs
 	updater.Update("preparing")
@@ -185,6 +208,29 @@ func (t *BaseTest) runProducer(produce func() (*execution.ExecutionResult, error
 		time.Sleep(t.retryInterval)
 	}
 
+	var collected *eval.EvaluateResult
+	if collect != nil {
+		updater.Update("collecting artifacts")
+		check, collectErr := collect()
+		collected = check
+		if collectErr != nil && attemptErr == nil {
+			attemptErr = collectErr
+		}
+	}
+	addCollected := func(results map[string]*eval.EvaluateResult) map[string]*eval.EvaluateResult {
+		if collected == nil {
+			return results
+		}
+		if results == nil {
+			results = map[string]*eval.EvaluateResult{}
+		}
+		results[artifactsCheck] = collected
+		if !collected.Passed {
+			passed = append(passed, false)
+		}
+		return results
+	}
+
 	// Post-execute commands always run, even after a test failure, since
 	// they are part of cleanup
 	updater.Update("cleanup")
@@ -201,14 +247,15 @@ func (t *BaseTest) runProducer(produce func() (*execution.ExecutionResult, error
 		// respect stop-on-error and never skip the suite's teardown
 		if errors.Is(attemptErr, ifaces.ErrCommandTimeout) {
 			updater.Fail()
-			return map[string]*eval.EvaluateResult{
+			return addCollected(map[string]*eval.EvaluateResult{
 				"timeout": {Passed: false, Details: attemptErr.Error()},
-			}, nil
+			}), nil
 		}
 		updater.Error()
 		return nil, attemptErr
 	}
 
+	results = addCollected(results)
 	if teardownErr != nil {
 		updater.Error()
 		return results, teardownErr
@@ -308,9 +355,22 @@ type commandTest struct {
 	// probe run on the node can present exactly what the equivalent
 	// host-side implementation would.
 	transform func(*execution.ExecutionResult) (*execution.ExecutionResult, error)
+	// capture gives the command a DART_ARTIFACTS_DIR and collects what it
+	// leaves there, and the files patterns name, after the last attempt.
+	// Only the execute type sets it.
+	capture  bool
+	patterns []string
+	store    artifacts.Store
+}
+
+func (t *commandTest) useArtifactStore(store artifacts.Store) {
+	t.store = store
 }
 
 func (t *commandTest) Run(updater formatters.TestCompleter) (map[string]*eval.EvaluateResult, error) {
+	if t.capture {
+		return t.runCaptured(updater)
+	}
 	if t.transform == nil && t.build == nil {
 		return t.runCommand(t.command, t.timeout, updater)
 	}
@@ -335,6 +395,56 @@ func (t *commandTest) Run(updater formatters.TestCompleter) (map[string]*eval.Ev
 
 // resolveCommand yields the command to run, resolving capture references
 // before any shell quoting so a captured value is always data.
+// runCaptured runs the command with an artifacts directory shared by every
+// retry attempt, and collects from it once, after the last attempt and
+// whether or not the test passed. Patterns that matched nothing fail the
+// test's artifacts check; any other collection failure is a test error.
+func (t *commandTest) runCaptured(updater formatters.TestCompleter) (map[string]*eval.EvaluateResult, error) {
+	_, local := t.node.(*nodetypes.LocalNode)
+	session, err := capture.Open(t.store, t.node, t.nodeName, local || t.node == nil, t.patterns)
+	if err != nil {
+		updater.Error()
+		return nil, err
+	}
+	finished := false
+	finish := func() (*eval.EvaluateResult, error) {
+		finished = true
+		err := session.Finish()
+		if err == nil {
+			return nil, nil
+		}
+		if missed, ok := capture.OnlyMissed(err); ok {
+			return &eval.EvaluateResult{Passed: false, Details: missed.Error()}, nil
+		}
+		return nil, fmt.Errorf("collecting artifacts in test %q: %w", t.name, err)
+	}
+	// Removes the directory on the paths that never reach collection
+	defer func() {
+		if !finished {
+			_ = session.Finish() // the test's own error is the one reported
+		}
+	}()
+
+	command, err := t.interpolateCaptures(t.command)
+	if err != nil {
+		updater.Error()
+		return nil, err
+	}
+	// Single-flight, as runCommand; a directory that cannot be made is an
+	// error of the attempt, never the command's own result
+	produce := ifaces.BoundedCommand(t.node, session.Wrap(command), t.timeout)
+	return t.runProducerWith(func() (*execution.ExecutionResult, error) {
+		result, err := produce()
+		if err != nil {
+			return nil, err
+		}
+		if err := session.SetupError(result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}, finish, updater)
+}
+
 func (t *commandTest) resolveCommand() (string, error) {
 	if t.build != nil {
 		return t.build(t.interpolateCaptures)
@@ -395,6 +505,7 @@ func CreateTests(configs []*config.TestConfig, nodes map[string]ifaces.Node, opt
 			expanded:   cfg.Expanded,
 			loc:        cfg.Loc,
 			optionLocs: cfg.OptionLocs,
+			doc:        cfg.Doc,
 		}
 		if cfg.Retry != nil {
 			if cfg.Retry.Timeout <= 0 {
@@ -500,6 +611,31 @@ func coerceFloat(v interface{}) (float64, bool) {
 		return n, true
 	}
 	return 0, false
+}
+
+// optStringList reads an option holding a list of strings.
+func optStringList(testName string, opts map[string]interface{}, key string) ([]string, error) {
+	noteOption(key)
+	raw, ok := opts[key]
+	if !ok {
+		return nil, nil
+	}
+	list, ok := raw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s must be an array of strings in test %q (got %T)", key, testName, raw)
+	}
+	values := make([]string, len(list))
+	for i, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s entry is not a string in test %q (got %T)", key, testName, item)
+		}
+		if strings.TrimSpace(s) == "" {
+			return nil, fmt.Errorf("%s entries must not be empty in test %q", key, testName)
+		}
+		values[i] = s
+	}
+	return values, nil
 }
 
 func optInt(testName string, opts map[string]interface{}, key string, def int) (int, error) {

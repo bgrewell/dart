@@ -268,6 +268,28 @@ Those are documented under
 [Built-in Network Facts](tests.md#built-in-network-facts). Local, SSH, and
 Docker Compose nodes publish no built-in facts.
 
+### Collecting Artifacts from Nodes
+
+`execute` steps and tests collect files from their node into the run's
+artifacts directory (see
+[Collecting files from execute](steps.md#collecting-files-from-execute)). How
+the files travel depends on the node type:
+
+| Node type | Temporary directory | Files read with |
+|-----------|---------------------|-----------------|
+| `local` | a host temporary directory | the host filesystem |
+| `lxd`, `lxd-vm` | `/tmp/dart-artifacts-<random>` on the instance | LXD's file API, streamed (the LXD agent on a VM, as for exec) |
+| `ssh`, `docker`, `docker-compose` | `/tmp/dart-artifacts-<random>` on the node | `base64` output over the node's shell |
+
+On every node type other than `local`, the command's shell prefix makes the
+directory with `mkdir -m 700`, listing it takes `find`, expanding `artifacts:`
+patterns takes the node's shell, and the directory is removed with `rm -rf`.
+When the command leaves no files, listing and removal are one call, the only
+extra one. Where files travel as `base64` output, each file is
+held in memory and grows by a third on the way, so large files such as videos
+are slow there. A node without `base64` fails only a step that actually
+produced files.
+
 ### Local Node Options
 
 A `local` node accepts four options, all optional:

@@ -58,6 +58,7 @@ type CmdlineFlags struct {
 	Color         *string
 	Resume        *string
 	Cleanup       *string
+	ArtifactsDir  *string
 }
 
 // runModes collects the lifecycle flags for validation.
@@ -91,11 +92,19 @@ type RunParams struct {
 	Artifacts  *artifacts.DirStore
 }
 
-// ArtifactStore returns the run's artifacts directory,
-// dart-artifacts/<suite-slug>-<UTC timestamp>/. Nothing is created until
-// something is saved.
-func ArtifactStore(cfg *config.Configuration) *artifacts.DirStore {
-	return artifacts.NewDirStore(artifacts.DefaultDir(cfg.Suite, time.Now()))
+// ArtifactStore returns the run's artifacts directory: --artifacts-dir when
+// given, otherwise dart-artifacts/<suite-slug>-<UTC timestamp>/. Nothing is
+// created until something is saved.
+func ArtifactStore(cfg *config.Configuration, flags *CmdlineFlags) *artifacts.DirStore {
+	return artifacts.NewDirStore(artifactsDir(cfg, flags))
+}
+
+// artifactsDir is the directory ArtifactStore uses.
+func artifactsDir(cfg *config.Configuration, flags *CmdlineFlags) string {
+	if flags != nil && flags.ArtifactsDir != nil && *flags.ArtifactsDir != "" {
+		return *flags.ArtifactsDir
+	}
+	return artifacts.DefaultDir(cfg.Suite, time.Now())
 }
 
 func Configuration(cmdFlags *CmdlineFlags) (*config.Configuration, error) {
@@ -362,6 +371,7 @@ func main() {
 	cfgFlags.Color = u.AddStringOption("co", "color", "auto", "Colorize output: auto (a terminal), always, or never", "", nil)
 	cfgFlags.Resume = u.AddStringOption("rs", "resume", "", "Resume from the named checkpoint left by an earlier run (with --cleanup none)", "", nil)
 	cfgFlags.Cleanup = u.AddStringOption("cu", "cleanup", "", "What to remove at the end: created (default), none, or all", "", nil)
+	cfgFlags.ArtifactsDir = u.AddStringOption("ad", "artifacts-dir", "", "Save screenshots, collected files and manifest.json here (default dart-artifacts/<suite>-<UTC time>)", "", nil)
 
 	// DART declares no positional arguments, and the usage library indexes
 	// its (empty) argument list for every leftover it finds — so a stray
@@ -559,7 +569,7 @@ func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue, resumeValue
 
 	// The store is lazy, so --check never writes anything; it is passed so
 	// construction matches a run
-	store := ArtifactStore(cfg)
+	store := ArtifactStore(cfg, nil)
 	setup, err := steptypes.CreateSteps(cfg.Setup, mocks, steptypes.WithArtifactStore(store))
 	if err != nil {
 		return fail("setup", err)

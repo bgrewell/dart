@@ -40,6 +40,14 @@ const (
 type BaseStep struct {
 	title    string
 	nodeName string
+	doc      *config.DocConfig
+	expanded bool
+}
+
+// DocItem returns the step's doc block, nil when it has none, and whether
+// the step was expanded from an entry naming several nodes.
+func (s *BaseStep) DocItem() (*config.DocConfig, bool) {
+	return s.doc, s.expanded
 }
 
 // Title returns the title of the step.
@@ -55,7 +63,7 @@ func (s *BaseStep) NodeName() string {
 // baseFor builds the BaseStep for a step configuration.
 func baseFor(c *config.StepConfig) BaseStep {
 	// After expansion, each config has exactly one node
-	return BaseStep{title: c.Name, nodeName: c.Node[0]}
+	return BaseStep{title: c.Name, nodeName: c.Node[0], doc: c.Doc, expanded: c.Expanded}
 }
 
 // stepFactory constructs a step from its configuration and target node.

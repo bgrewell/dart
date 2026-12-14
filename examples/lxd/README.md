@@ -141,6 +141,21 @@ dart -c examples/lxd/lxd-checkpoint.yaml --teardown-only           # remove ever
 
 See [Checkpoints and Resume](../../docs/cli.md#checkpoints-and-resume).
 
+### lxd-artifacts.yaml - Artifacts and Documentation Capture Example
+
+Records a run for documentation:
+- `doc:` blocks on steps and tests, with an id, title, caption and section
+- Console screenshots attached to the step or test that took them
+- An `execute` step writing files into `$DART_ARTIFACTS_DIR`, and a test
+  collecting a file with an `artifacts:` glob
+- `manifest.json` listing every documented step and test with its files
+
+```bash
+dart -c examples/lxd/lxd-artifacts.yaml --artifacts-dir out/artifacts-demo
+```
+
+See [CLI: Artifacts](../../docs/cli.md#artifacts).
+
 ### lxd-remote.yaml - Remote LXD Server Example
 
 Demonstrates connecting to remote LXD servers using modern trust token authentication or traditional certificate-based authentication:

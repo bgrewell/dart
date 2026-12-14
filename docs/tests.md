@@ -9,7 +9,7 @@ checks and accept the same `evaluate` keys where noted.
 
 | Type | What it does | Key options |
 |------|--------------|-------------|
-| `execute` | Run a command on the node, evaluate its result | `command`; `evaluate` (see [Test Evaluation Reference](evaluation.md)) |
+| `execute` | Run a command on the node, evaluate its result | `command`; `evaluate` (see [Test Evaluation Reference](evaluation.md)); `artifacts` (see [Collecting Files](#collecting-files)) |
 | `exists` | Check a path exists on the node (`test -e`) | `path` (alias `filename`); `evaluate.exists: true\|false` (default `true`) |
 | `file_content` | Read a file on the node with `cat`, evaluate its content | `filename` (alias `path`); standard `evaluate` keys apply to the content |
 | `file_hash` | Verify file checksums on the node | `filename` (alias `path`); `evaluate.md5/sha1/sha256` hex digests (at least one required) |
@@ -58,7 +58,7 @@ is created:
 
 ```text
 Error: unknown option "evaluatte" in test "service responds"
-(an execute test accepts: capture, command, evaluate, extract, timeout)
+(an execute test accepts: artifacts, capture, command, evaluate, extract, timeout, workdir)
 ```
 
 That covers misspelled option names (`timout` for `timeout`), options that
@@ -192,6 +192,42 @@ tests:
         packet_loss: 0
         rtt_max: 10
 ```
+
+### Collecting Files
+
+An `execute` test collects files the same way an `execute` step does (see
+[Collecting files from execute](steps.md#collecting-files-from-execute)): its
+command finds an empty directory in `$DART_ARTIFACTS_DIR`, and what it leaves
+there, plus anything its `artifacts:` patterns match on the node, is copied
+into the run's [artifacts directory](cli.md#artifacts).
+
+```yaml
+tests:
+  - name: report renders
+    node: web
+    type: execute
+    doc: {id: report, caption: The generated report}
+    options:
+      command: ./render-report --out "$DART_ARTIFACTS_DIR/report.html"
+      artifacts: [/var/log/render/*.log]
+      evaluate:
+        exit_code: 0
+```
+
+- With `retry:`, every attempt uses the same directory, and files are
+  collected once, after the last attempt, whether the test passed or not.
+- Files are collected from a failing test too.
+- A pattern that matches no file fails the test's `artifacts` check, as a
+  failed evaluation fails a test: the test is reported failed (`fail` in a
+  JSON report, `failed` in the manifest) and the run goes on to the next test,
+  unless `--stop-on-error` is set. Everything that did match, and everything in
+  `$DART_ARTIFACTS_DIR`, is collected first, and the check names every pattern
+  that matched nothing. The check appears only when a pattern missed. Any other
+  collection failure, such as a file that cannot be read, is a test error,
+  which aborts the run like any other.
+- The test's `setup:` and `teardown:` commands do not get the variable.
+- A `doc:` block (see [Documenting steps](steps.md#documenting-steps-doc)) works
+  on every test type, not only `execute`.
 
 ### `console` Details
 

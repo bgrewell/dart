@@ -1,0 +1,97 @@
+---
+# LXD Artifacts and Documentation Capture Example
+# Runs a VM and records what happened for documentation: console screenshots
+# and files written by commands, each tied to a doc: block, all listed in
+# manifest.json in the artifacts directory.
+#
+# Prerequisites:
+#   - A local LXD (or Incus) with hardware virtualization (lxc info | grep -i vm)
+#   - socat installed on the host
+#   - DART running as root, or passwordless sudo for socat, install, cat and rm
+#
+# Run it with a known output directory:
+#   dart -c examples/lxd/lxd-artifacts.yaml --artifacts-dir out/artifacts-demo
+#
+# Afterwards out/artifacts-demo/ holds:
+#   manifest.json        every documented step and test, in run order
+#   boot-complete.png    the console screenshot taken by "wait for boot"
+#   login-screen.png     the screenshot taken by the login test
+#   system-info/         files the "collect system info" step produced
+#   os-release/          the file the "record the OS release" test collected
+
+suite: LXD Artifacts
+
+nodes:
+  - name: docs-vm
+    type: lxd-vm
+    options:
+      image: ubuntu:24.04
+      console:
+        qmp: true
+
+setup:
+  - name: wait for boot
+    node: docs-vm
+    doc:
+      id: boot
+      title: Booting the VM
+      caption: The console once boot has finished
+      section: Getting started
+    step:
+      type: console
+      options:
+        actions:
+          - wait_for_text: "login:"
+            timeout: 300
+          - screenshot: boot-complete
+
+  # Anything a command writes to $DART_ARTIFACTS_DIR is collected into
+  # system-info/ (the doc id), keeping subdirectories
+  - name: collect system info
+    node: docs-vm
+    doc:
+      id: system-info
+      title: System information
+      section: Getting started
+    step:
+      type: execute
+      options:
+        command:
+          - uname -a > "$DART_ARTIFACTS_DIR/uname.txt"
+          - mkdir -p "$DART_ARTIFACTS_DIR/network" && ip -brief address > "$DART_ARTIFACTS_DIR/network/addresses.txt"
+
+tests:
+  - name: login prompt accepts input
+    node: docs-vm
+    type: console
+    doc:
+      id: login
+      title: Logging in
+      caption: The login prompt with a user name typed
+      section: Getting started
+    options:
+      actions:
+        - wait_for_text: "login:"
+          timeout: 300
+        - type: "ubuntu"
+        - wait_for_regex: 'login:\s*ubuntu'
+          timeout: 10
+        - screenshot: login-screen
+
+  # Files written elsewhere on the node are named with artifacts:, as paths
+  # or glob patterns; a pattern that matches nothing fails the test. Only
+  # regular files count: /etc/os-release is a symlink, so the pattern names
+  # the file it points to
+  - name: record the OS release
+    node: docs-vm
+    type: execute
+    doc:
+      id: os-release
+      title: Operating system release
+      section: Reference
+    options:
+      command: grep -q Ubuntu /etc/os-release
+      artifacts:
+        - /usr/lib/os-rel*
+      evaluate:
+        exit_code: 0

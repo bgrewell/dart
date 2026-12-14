@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/bgrewell/dart/internal/artifacts"
 )
 
 // Status is the outcome of one executed (or skipped) test.
@@ -56,14 +58,20 @@ func FromRecords(suite string, records []TestRecord, elapsed time.Duration) *Rep
 
 // Report is the complete suite outcome.
 type Report struct {
-	Suite    string        `json:"suite"`
-	Passed   int           `json:"passed"`
-	Failed   int           `json:"failed"`
-	Skipped  int           `json:"skipped"`
-	Ran      int           `json:"ran"`
-	Seconds  float64       `json:"duration_seconds"`
-	Tests    []TestRecord  `json:"tests"`
-	Duration time.Duration `json:"-"`
+	Suite   string       `json:"suite"`
+	Passed  int          `json:"passed"`
+	Failed  int          `json:"failed"`
+	Skipped int          `json:"skipped"`
+	Ran     int          `json:"ran"`
+	Seconds float64      `json:"duration_seconds"`
+	Tests   []TestRecord `json:"tests"`
+	// ArtifactsDir and Artifacts repeat the run's artifacts manifest: the
+	// directory, and the entries for steps and tests with a doc block or
+	// artifacts, whose paths are relative to it. Both are left out when
+	// there are no entries.
+	ArtifactsDir string            `json:"artifacts_dir,omitempty"`
+	Artifacts    []artifacts.Entry `json:"artifacts,omitempty"`
+	Duration     time.Duration     `json:"-"`
 }
 
 // Spec is a parsed --report flag value.

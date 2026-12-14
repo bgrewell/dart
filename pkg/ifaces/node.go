@@ -3,6 +3,7 @@ package ifaces
 import (
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/bgrewell/dart/internal/execution"
@@ -138,4 +139,13 @@ type Resumer interface {
 // default readiness check; a zero timeout uses the node's default.
 type Rebooter interface {
 	Reboot(force bool, readyCommand string, timeout time.Duration) error
+}
+
+// FileReader is implemented by nodes that can stream a file's contents to
+// the host directly, rather than through a command's output. Artifact
+// collection prefers it, since files such as videos and traces can be large.
+type FileReader interface {
+	// ReadFile opens the regular file at path on the node. The caller
+	// closes the reader.
+	ReadFile(path string) (io.ReadCloser, error)
 }

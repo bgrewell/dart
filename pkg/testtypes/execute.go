@@ -81,6 +81,11 @@ func newExecuteTest(base BaseTest, opts map[string]interface{}) (ifaces.Test, er
 		evaluations[name] = evaluator
 	}
 
+	patterns, err := optStringList(base.name, opts, "artifacts")
+	if err != nil {
+		return nil, err
+	}
+
 	captureSpecs, err := parseCaptureSpecs(base.name, opts)
 	if err != nil {
 		return nil, err
@@ -92,5 +97,7 @@ func newExecuteTest(base BaseTest, opts map[string]interface{}) (ifaces.Test, er
 		BaseTest: base,
 		command:  command,
 		timeout:  time.Duration(timeoutSeconds * float64(time.Second)),
+		capture:  true,
+		patterns: patterns,
 	}, nil
 }
