@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,6 +90,241 @@ type TestController struct {
 	until             string
 	untilBehavior     string
 	artifacts         artifacts.Store
+	// resume is the checkpoint a --resume run starts from; nil otherwise.
+	resume *config.ResumePoint
+	// cleanup is the --cleanup mode; empty means CleanupCreated.
+	cleanup CleanupMode
+	// nodeOrigin records, per node, whether this run created it or
+	// resumed it from a checkpoint, for cleanup.
+	nodeOrigin map[string]nodeOrigin
+	// ranCheckpoint is set once a checkpoint step has run.
+	ranCheckpoint bool
+}
+
+// Task messages for node lifecycle steps.
+const (
+	nodeSetupMsg    = "running setup"
+	nodeResumeMsg   = "resuming checkpoint"
+	nodeTeardownMsg = "running teardown"
+)
+
+// nodeOrigin is where a run's node came from.
+type nodeOrigin int
+
+const (
+	originCreated nodeOrigin = iota
+	// originResumed is a node whose Resume succeeded.
+	originResumed
+	// originResumeFailed is a checkpoint node whose Resume failed. Like a
+	// resumed node it is the earlier run's, so --cleanup created keeps it,
+	// but whether its instance is still usable is unknown, so it is not
+	// listed as kept.
+	originResumeFailed
+)
+
+// resumeOptions are the options every resumed node gets; Note reports
+// against node.
+func (tc *TestController) resumeOptions(node string) ifaces.ResumeOptions {
+	return ifaces.ResumeOptions{
+		Snapshot:         tc.resume.Name,
+		Stateful:         tc.resume.Stateful,
+		LaterCheckpoints: tc.resume.LaterCheckpoints,
+		Note: func(message string) {
+			tc.formatter.PrintNote(fmt.Sprintf("%s: %s", node, message))
+		},
+	}
+}
+
+// checkResume runs ResumeCheck on every node the run resumes, before any
+// node is changed, so a problem with one node never leaves another rolled
+// back or a kept node recreated. Every failure is printed and the errors
+// are returned joined.
+func (tc *TestController) checkResume() error {
+	if tc.resume == nil {
+		return nil
+	}
+	var errs []error
+	for _, name := range tc.orderedNodeNames() {
+		if !tc.resumesNode(name) {
+			continue
+		}
+		resumer, ok := tc.Nodes[name].(ifaces.Resumer)
+		if !ok {
+			errs = append(errs, fmt.Errorf("node %s cannot resume from a checkpoint", name))
+			continue
+		}
+		if err := resumer.ResumeCheck(tc.resumeOptions(name)); err != nil {
+			errs = append(errs, fmt.Errorf("node %s cannot resume from checkpoint %s: %w", name, tc.resume.Name, err))
+		}
+	}
+	for _, err := range errs {
+		tc.formatter.PrintError(err)
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("cannot resume from checkpoint %s; nothing was changed: %w", tc.resume.Name, errors.Join(errs...))
+	}
+	return nil
+}
+
+// SetResume makes Run resume from a checkpoint (see PlanResume): the
+// checkpoint's nodes are resumed instead of set up, platform resources an
+// earlier run left are adopted, and setup steps up to and including the
+// checkpoint are skipped. Nil runs fresh.
+func (tc *TestController) SetResume(point *config.ResumePoint) {
+	tc.resume = point
+}
+
+// SetCleanup sets which nodes and platform resources the run removes at
+// its end, normally or after an error.
+func (tc *TestController) SetCleanup(mode CleanupMode) {
+	tc.cleanup = mode
+}
+
+// cleanupMode is the effective cleanup mode.
+func (tc *TestController) cleanupMode() CleanupMode {
+	if tc.cleanup == "" {
+		return CleanupCreated
+	}
+	return tc.cleanup
+}
+
+// resumesNode reports whether node is one the run resumes.
+func (tc *TestController) resumesNode(node string) bool {
+	return tc.resume != nil && slices.Contains(tc.resume.Nodes, node)
+}
+
+// resumeSkipReason is why a setup step before the checkpoint is skipped.
+func (tc *TestController) resumeSkipReason() string {
+	return "resumed from checkpoint " + tc.resume.Name
+}
+
+// setupNode brings one node up: resumed from the checkpoint when it is one
+// of the checkpoint's nodes, otherwise set up. On a resumed run a node that
+// is not part of the checkpoint is torn down first, so one an earlier run
+// kept is recreated rather than failing on the existing instance.
+func (tc *TestController) setupNode(name string) error {
+	node := tc.Nodes[name]
+	if tc.resumesNode(name) {
+		resumer, ok := node.(ifaces.Resumer)
+		if !ok {
+			return fmt.Errorf("node %s cannot resume from a checkpoint", name)
+		}
+		// Recorded first: a resume that fails part-way still leaves the
+		// earlier run's instance, which --cleanup created keeps
+		tc.nodeOrigin[name] = originResumeFailed
+		if err := resumer.Resume(tc.resumeOptions(name)); err != nil {
+			return fmt.Errorf("resuming node %s from checkpoint %s: %w", name, tc.resume.Name, err)
+		}
+		tc.nodeOrigin[name] = originResumed
+		return nil
+	}
+	// Recorded first: a Setup that fails part-way may have created the
+	// instance, which is this run's to remove
+	tc.nodeOrigin[name] = originCreated
+	if tc.resume != nil {
+		tc.formatter.PrintNote(fmt.Sprintf("recreating %s (not part of checkpoint %s)", name, tc.resume.Name))
+		if err := node.Teardown(); err != nil {
+			return fmt.Errorf("removing node %s before recreating it: %w", name, err)
+		}
+	}
+	return node.Setup()
+}
+
+// cleanupResources removes the run's nodes and platform resources as the
+// cleanup mode says, nodes first, then platforms in reverse order. With
+// stopOnError the first failure is returned at once, as normal teardown
+// does; otherwise every removal is attempted, as the cleanup after an error
+// does, and failures are printed.
+func (tc *TestController) cleanupResources(nodes []string, platforms []ifaces.PlatformManager, stopOnError bool) error {
+	mode := tc.cleanupMode()
+	if mode == CleanupNone {
+		tc.reportKept(nodes, platforms, mode)
+		return nil
+	}
+
+	var keptNodes []string
+	for _, name := range nodes {
+		if mode == CleanupCreated {
+			switch tc.nodeOrigin[name] {
+			case originResumed:
+				keptNodes = append(keptNodes, name)
+				continue
+			case originResumeFailed:
+				continue
+			}
+		}
+		c := tc.formatter.StartTask(nodeTeardownMsg, name, "running")
+		if err := tc.Nodes[name].Teardown(); err != nil {
+			c.Error()
+			if stopOnError {
+				return err
+			}
+			tc.formatter.PrintError(fmt.Errorf("cleaning up node %s: %w", name, err))
+			continue
+		}
+		c.Complete()
+	}
+
+	for i := len(platforms) - 1; i >= 0; i-- {
+		platform := platforms[i]
+		if owner, ok := platform.(ifaces.ResourceOwner); ok {
+			owner.SetRemoveAdopted(mode == CleanupAll)
+		}
+		t := tc.formatter.StartTask(fmt.Sprintf("tearing down %s environment", platform.Name()), "", "running")
+		if err := platform.Teardown(); err != nil {
+			t.Error()
+			tc.formatter.PrintError(fmt.Errorf("cleaning up %s environment: %w", platform.Name(), err))
+			if stopOnError {
+				return err
+			}
+			continue
+		}
+		t.Complete()
+	}
+
+	tc.reportKept(keptNodes, platforms, mode)
+	if tc.ranCheckpoint && tc.resume == nil {
+		tc.formatter.PrintNote("checkpoint snapshots were deleted with their nodes; use --cleanup none to keep them for --resume")
+	}
+	return nil
+}
+
+// reportKept says which nodes and platform resources the run left in
+// place: everything under --cleanup none, the resumed nodes and adopted
+// resources under --cleanup created.
+func (tc *TestController) reportKept(nodes []string, platforms []ifaces.PlatformManager, mode CleanupMode) {
+	var kept []string
+	for _, name := range nodes {
+		// A node whose resume failed may have no instance at all
+		if tc.nodeOrigin[name] == originResumeFailed {
+			continue
+		}
+		kept = append(kept, "node "+name)
+	}
+	for _, platform := range platforms {
+		if mode == CleanupAll {
+			// Everything the platform set up or adopted was removed
+			break
+		}
+		owner, ok := platform.(ifaces.ResourceOwner)
+		if !ok {
+			if mode == CleanupNone {
+				kept = append(kept, platform.Name()+" environment")
+			}
+			continue
+		}
+		created, adopted := owner.Resources()
+		if mode == CleanupNone {
+			adopted = append(created, adopted...)
+		}
+		for _, r := range adopted {
+			kept = append(kept, platform.Name()+" "+r)
+		}
+	}
+	if len(kept) == 0 {
+		return
+	}
+	tc.formatter.PrintNote(fmt.Sprintf("kept (--cleanup %s): %s", mode, strings.Join(kept, ", ")))
 }
 
 // SetArtifactStore sets where steps and tests save artifacts such as
@@ -276,11 +512,16 @@ func (tc *TestController) Run() error {
 		return err
 	}
 
-	nodeSetupMsg := "running setup"
-	nodeTeardownMsg := "running teardown"
+	tc.nodeOrigin = make(map[string]nodeOrigin, len(tc.Nodes))
+	tc.ranCheckpoint = false
 
 	// Setup completed nodes
-	var setupCompletedNodes []string
+	// Nodes whose setup was attempted, in order. A node whose Setup failed
+	// part-way may still have created its instance, such as an LXD
+	// instance that was created but failed to start, so it is cleaned up
+	// too; node Teardown treats an instance that was never created as
+	// already removed.
+	var attemptedNodes []string
 
 	// Track which platforms have been set up for cleanup on error
 	var setupCompletedPlatforms []ifaces.PlatformManager
@@ -292,28 +533,9 @@ func (tc *TestController) Run() error {
 		// This only runs if the normal cleanup didn't run due to an error
 		if !cleanupComplete {
 			tc.formatter.PrintHeader(cleanupMsg)
-			for _, name := range setupCompletedNodes {
-				node := tc.Nodes[name]
-				c := tc.formatter.StartTask(nodeTeardownMsg, name, "running")
-				err := node.Teardown()
-				if err != nil {
-					c.Error()
-					fmt.Printf("Error cleaning up node %s: %s\n", name, err)
-					continue
-				}
-				c.Complete()
-			}
-			// Teardown platforms in reverse order
-			for i := len(setupCompletedPlatforms) - 1; i >= 0; i-- {
-				platform := setupCompletedPlatforms[i]
-				t := tc.formatter.StartTask(fmt.Sprintf("tearing down %s environment", platform.Name()), "", "running")
-				if err := platform.Teardown(); err != nil {
-					t.Error()
-					fmt.Printf("Error cleaning up %s environment: %s\n", platform.Name(), err)
-					continue
-				}
-				t.Complete()
-			}
+			// Best effort: the error is printed, and every removal the
+			// cleanup mode allows is attempted
+			_ = tc.cleanupResources(attemptedNodes, setupCompletedPlatforms, false)
 		}
 	}()
 
@@ -327,7 +549,7 @@ func (tc *TestController) Run() error {
 	tc.formatter.SetNodeNameWidth(longestNodeName)
 
 	// Calculate task column width once, before displaying anything
-	tc.formatter.SetTaskColumnWidth(tc.computeTaskColumnWidth(nodeSetupMsg, nodeTeardownMsg))
+	tc.formatter.SetTaskColumnWidth(tc.computeTaskColumnWidth())
 
 	// If teardown only is set, skip the setup and tests and run the full
 	// teardown sequence: teardown steps, then nodes, then platforms. Steps
@@ -408,7 +630,13 @@ func (tc *TestController) Run() error {
 	// Run the setup steps
 	tc.formatter.PrintHeader("Running test setup")
 
-	// Setup all configured platforms (e.g., Docker, LXD) before setting up nodes
+	// Setup all configured platforms (e.g., Docker, LXD) before setting up
+	// nodes. A resumed run adopts what the run it resumes from left behind.
+	for _, platform := range tc.Platforms {
+		if owner, ok := platform.(ifaces.ResourceOwner); ok {
+			owner.SetReuseExisting(tc.resume != nil)
+		}
+	}
 	for _, platform := range tc.Platforms {
 		if platform.Configured() {
 			stepName := fmt.Sprintf("setting up %s environment", platform.Name())
@@ -435,12 +663,22 @@ func (tc *TestController) Run() error {
 		}
 	}
 
+	// Every resumed node is checked before any node is touched; the
+	// platform is set up by now, so the project and client scope exist
+	if err := tc.checkResume(); err != nil {
+		return err
+	}
+
 	for _, name := range tc.orderedNodeNames() {
-		node := tc.Nodes[name]
+		attemptedNodes = append(attemptedNodes, name)
 	nodeRetry:
 		for {
-			c := tc.formatter.StartTask(nodeSetupMsg, name, "running")
-			err := node.Setup()
+			msg := nodeSetupMsg
+			if tc.resumesNode(name) {
+				msg = nodeResumeMsg
+			}
+			c := tc.formatter.StartTask(msg, name, "running")
+			err := tc.setupNode(name)
 			if err != nil {
 				c.Error()
 				tc.formatter.PrintError(err)
@@ -453,7 +691,6 @@ func (tc *TestController) Run() error {
 				}
 				return err
 			}
-			setupCompletedNodes = append(setupCompletedNodes, name)
 			c.Complete()
 			break
 		}
@@ -504,7 +741,23 @@ func (tc *TestController) Run() error {
 
 	if len(tc.Setup) > 0 {
 		untilReachedInSetup := false
-		for _, step := range tc.Setup {
+		for i, step := range tc.Setup {
+			// Steps up to and including the checkpoint already ran in the
+			// run that took it
+			if tc.resume != nil && i <= tc.resume.LastIndex {
+				f := tc.formatter.StartTask(step.Title(), step.NodeName(), "skipped")
+				if skipper, ok := f.(formatters.TaskSkipper); ok {
+					skipper.Skip()
+				} else {
+					f.Complete()
+				}
+				tc.formatter.PrintSkip(step.Title(), tc.resumeSkipReason())
+				if tc.until != "" && step.Title() == tc.until {
+					untilReachedInSetup = true
+					break
+				}
+				continue
+			}
 		stepRetry:
 			for {
 				f := tc.formatter.StartTask(step.Title(), step.NodeName(), "running")
@@ -520,6 +773,9 @@ func (tc *TestController) Run() error {
 						break stepRetry
 					}
 					return err
+				}
+				if _, ok := step.(*steptypes.CheckpointStep); ok {
+					tc.ranCheckpoint = true
 				}
 				break
 			}
@@ -696,29 +952,16 @@ func (tc *TestController) Run() error {
 		}
 	}
 
-	for _, name := range tc.orderedNodeNames() {
-		c := tc.formatter.StartTask(nodeTeardownMsg, name, "running")
-		err := tc.Nodes[name].Teardown()
-		if err != nil {
-			c.Error()
-			return err
-		}
-		c.Complete()
-	}
-
-	// Teardown all configured platforms in reverse order
-	for i := len(tc.Platforms) - 1; i >= 0; i-- {
-		platform := tc.Platforms[i]
+	// User teardown steps above always run; which nodes and platform
+	// resources are removed is the cleanup mode's call
+	var configured []ifaces.PlatformManager
+	for _, platform := range tc.Platforms {
 		if platform.Configured() {
-			t := tc.formatter.StartTask(fmt.Sprintf("tearing down %s environment", platform.Name()), "", "running")
-			err := platform.Teardown()
-			if err != nil {
-				t.Error()
-				tc.formatter.PrintError(err)
-				return err
-			}
-			t.Complete()
+			configured = append(configured, platform)
 		}
+	}
+	if err := tc.cleanupResources(tc.orderedNodeNames(), configured, true); err != nil {
+		return err
 	}
 	tc.formatter.PrintEmpty()
 
@@ -879,10 +1122,12 @@ func formatDetails(details interface{}) string {
 // computeTaskColumnWidth calculates the maximum width needed for the task column
 // by considering all items that use StartTask(): fact names, node setup/teardown
 // messages, step titles, and platform messages.
-func (tc *TestController) computeTaskColumnWidth(nodeSetupMsg, nodeTeardownMsg string) int {
+func (tc *TestController) computeTaskColumnWidth() int {
 	maxWidth := len(nodeSetupMsg)
-	if len(nodeTeardownMsg) > maxWidth {
-		maxWidth = len(nodeTeardownMsg)
+	for _, msg := range []string{nodeTeardownMsg, nodeResumeMsg} {
+		if len(msg) > maxWidth {
+			maxWidth = len(msg)
+		}
 	}
 
 	// Include fact names

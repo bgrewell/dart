@@ -104,6 +104,74 @@ type Wrapper struct {
 	socketPath string
 	// remote is set when the connection is HTTPS rather than a unix socket.
 	remote bool
+
+	// reuseExisting makes Setup adopt resources that already exist;
+	// removeAdopted makes Teardown remove them too.
+	reuseExisting bool
+	removeAdopted bool
+	// setupRan is set by a successful Setup; resources records what it
+	// created or adopted, in creation order, for Teardown.
+	setupRan  bool
+	resources []platformResource
+}
+
+// Resource kinds a Wrapper manages.
+const (
+	resourceProject = "project"
+	resourceNetwork = "network"
+	resourceProfile = "profile"
+)
+
+// platformResource is a project, network or profile Setup created or, in
+// reuse mode, adopted.
+type platformResource struct {
+	kind    string
+	name    string
+	created bool
+}
+
+func (r platformResource) String() string { return r.kind + " " + r.name }
+
+var _ ifaces.ResourceOwner = &Wrapper{}
+
+// SetReuseExisting makes Setup adopt a project, network or profile that
+// already exists instead of failing on it, as a run resuming from a
+// checkpoint needs: the earlier run left them behind. Adopted resources are
+// recorded as not created by this run.
+func (w *Wrapper) SetReuseExisting(reuse bool) {
+	w.reuseExisting = reuse
+}
+
+// SetRemoveAdopted makes Teardown remove adopted resources as well as the
+// ones Setup created.
+func (w *Wrapper) SetRemoveAdopted(remove bool) {
+	w.removeAdopted = remove
+}
+
+// Resources describes what Setup created and what it adopted, in creation
+// order.
+func (w *Wrapper) Resources() (created, adopted []string) {
+	for _, r := range w.resources {
+		if r.created {
+			created = append(created, r.String())
+		} else {
+			adopted = append(adopted, r.String())
+		}
+	}
+	return created, adopted
+}
+
+// existing reports whether a lookup found its resource: a not-found error
+// means it does not exist, any other error is returned.
+func existing(err error) (bool, error) {
+	switch {
+	case err == nil:
+		return true, nil
+	case IsNotFound(err):
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 // Connect establishes a connection to the LXD server
@@ -190,6 +258,11 @@ func (w *Wrapper) GetRuntime() platform.Runtime {
 // in reverse order before the error is returned: the controller tears down
 // only platforms whose setup succeeded, so a failed setup would otherwise
 // leave a project behind, and a retry would then fail on it.
+//
+// In reuse mode (SetReuseExisting) a resource that already exists is
+// adopted rather than created. An adopted project's default profile is
+// still filled in if it is empty. Adopted resources are never removed by
+// the rollback.
 func (w *Wrapper) Setup() (err error) {
 	if w.cfg == nil {
 		return nil
@@ -198,10 +271,14 @@ func (w *Wrapper) Setup() (err error) {
 	ctx := context.Background()
 	unscoped := w.server
 	var undo []func() error
+	w.resources = nil
+	w.setupRan = false
 	defer func() {
 		if err == nil {
+			w.setupRan = true
 			return
 		}
+		w.resources = nil
 		var rollbackErrs []error
 		for i := len(undo) - 1; i >= 0; i-- {
 			if uerr := undo[i](); uerr != nil && !IsNotFound(uerr) {
@@ -222,14 +299,23 @@ func (w *Wrapper) Setup() (err error) {
 			return fmt.Errorf("project name cannot be empty")
 		}
 
-		// Create the project
-		projectConfig := suiteProjectConfig(w.cfg.Project.Config, len(w.cfg.Networks) > 0)
-		if err := CreateProject(ctx, w.server, projectName, projectConfig, w.cfg.Project.Description); err != nil {
-			return fmt.Errorf("failed to create project %s: %w", projectName, err)
+		adopt := false
+		if w.reuseExisting {
+			_, _, lookupErr := w.server.GetProject(projectName)
+			if adopt, err = existing(lookupErr); err != nil {
+				return fmt.Errorf("failed to look up project %s: %w", projectName, err)
+			}
 		}
-		undo = append(undo, func() error {
-			return DeleteProject(ctx, unscoped.UseProject(DefaultProject), projectName)
-		})
+		if !adopt {
+			projectConfig := suiteProjectConfig(w.cfg.Project.Config)
+			if err := CreateProject(ctx, w.server, projectName, projectConfig, w.cfg.Project.Description); err != nil {
+				return fmt.Errorf("failed to create project %s: %w", projectName, err)
+			}
+			undo = append(undo, func() error {
+				return DeleteProject(ctx, unscoped.UseProject(DefaultProject), projectName)
+			})
+		}
+		w.resources = append(w.resources, platformResource{kind: resourceProject, name: projectName, created: !adopt})
 
 		// Ensure the default profile exists in the project
 		if err := EnsureDefaultProfile(ctx, w.server, projectName); err != nil {
@@ -246,74 +332,145 @@ func (w *Wrapper) Setup() (err error) {
 	for _, net := range w.cfg.Networks {
 		// NAT defaults to true; nat: false yields an air-gapped bridge
 		nat := net.Nat == nil || *net.Nat
-		if err := w.CreateNetwork(net.Name, net.Subnet, net.Gateway, nat,
-			BridgeIPv6{Address: net.IPv6, StatefulDHCP: net.StatefulDHCPv6}); err != nil {
-			return err
+		adopt := false
+		if w.reuseExisting {
+			_, _, lookupErr := w.server.GetNetwork(net.Name)
+			if adopt, err = existing(lookupErr); err != nil {
+				return fmt.Errorf("failed to look up network %s: %w", net.Name, err)
+			}
 		}
-		name := net.Name
-		undo = append(undo, func() error { return w.RemoveNetwork(name) })
+		if adopt {
+			w.networkNamesToId[net.Name] = net.Name
+		} else {
+			if err := w.CreateNetwork(net.Name, net.Subnet, net.Gateway, nat,
+				BridgeIPv6{Address: net.IPv6, StatefulDHCP: net.StatefulDHCPv6}); err != nil {
+				return err
+			}
+			name := net.Name
+			undo = append(undo, func() error { return w.RemoveNetwork(name) })
+		}
+		w.resources = append(w.resources, platformResource{kind: resourceNetwork, name: net.Name, created: !adopt})
 	}
 
 	// Create the profiles
 	for _, profileCfg := range w.cfg.Profiles {
 		profile := configToProfile(profileCfg)
-		if err := CreateProfile(ctx, w.server, profile); err != nil {
-			return err
+		adopt := false
+		if w.reuseExisting {
+			_, _, lookupErr := w.server.GetProfile(profile.Name)
+			if adopt, err = existing(lookupErr); err != nil {
+				return fmt.Errorf("failed to look up profile %s: %w", profile.Name, err)
+			}
 		}
-		name := profile.Name
-		undo = append(undo, func() error { return DeleteProfile(ctx, w.server, name) })
+		if !adopt {
+			if err := CreateProfile(ctx, w.server, profile); err != nil {
+				return err
+			}
+			name := profile.Name
+			undo = append(undo, func() error { return DeleteProfile(ctx, w.server, name) })
+		}
+		w.resources = append(w.resources, platformResource{kind: resourceProfile, name: profile.Name, created: !adopt})
 	}
 
 	return nil
 }
 
-// Teardown removes the profiles and networks created by the wrapper, in
-// reverse creation order (profiles may reference networks). Resources that
-// no longer exist — a partial setup, or a previous run's cleanup — count
-// as already removed rather than failing the remaining teardown.
+// Teardown removes the suite's profiles, networks and project, in that
+// order (the reverse of Setup's). Resources that no longer exist count as
+// already removed rather than failing the rest of the teardown.
+//
+// After a Setup it removes what Setup created, and what it adopted only
+// when SetRemoveAdopted is on. Without a Setup before it, as under
+// --teardown-only, it removes every configured resource, in the suite's
+// project.
 func (w *Wrapper) Teardown() error {
 	if w.cfg == nil {
 		return nil
 	}
-
-	ctx := context.Background()
-
-	// Remove the profiles first (skip default profiles)
-	for _, profile := range w.cfg.Profiles {
-		if profile.Name != "default" {
-			if err := DeleteProfile(ctx, w.server, profile.Name); err != nil && !IsNotFound(err) {
-				return err
-			}
-		}
+	if !w.setupRan {
+		return w.teardownConfigured()
 	}
 
-	// Remove the networks
-	for _, net := range w.cfg.Networks {
-		if err := w.RemoveNetwork(net.Name); err != nil && !IsNotFound(err) {
+	for i := len(w.resources) - 1; i >= 0; i-- {
+		r := w.resources[i]
+		if !r.created && !w.removeAdopted {
+			continue
+		}
+		if err := w.removeResource(w.server, r); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	// Delete the project if it was created
-	if w.projectName != "" {
-		// Note: Instances should be deleted by node teardown before this point.
-		// If instances remain, project deletion may fail. Callers should ensure
-		// all nodes are properly torn down before calling wrapper.Teardown().
-		projectServer := w.server.UseProject(w.projectName)
-		instances, err := projectServer.GetInstances(api.InstanceTypeAny)
-		if err == nil && len(instances) > 0 {
-			// Return an error indicating the project is not empty
-			// This allows callers to handle the situation appropriately
-			return fmt.Errorf("project %s still contains %d instance(s), cannot delete", w.projectName, len(instances))
+// teardownConfigured removes every configured resource when no Setup ran.
+// The profiles live in the suite's project and are deleted there; if the
+// project no longer exists they went with it, and the networks, which live
+// in the default project unless the project has its own, are deleted
+// there.
+func (w *Wrapper) teardownConfigured() error {
+	server := w.server
+	profilesGone := false
+	var resources []platformResource
+	if w.cfg.Project != nil && w.cfg.Project.Name != "" {
+		_, _, lookupErr := w.server.GetProject(w.cfg.Project.Name)
+		found, err := existing(lookupErr)
+		if err != nil {
+			return fmt.Errorf("failed to look up project %s: %w", w.cfg.Project.Name, err)
 		}
-
-		// Switch back to default project before deleting
-		defaultServer := w.server.UseProject(DefaultProject)
-		if err := DeleteProject(ctx, defaultServer, w.projectName); err != nil {
-			return fmt.Errorf("failed to delete project %s: %w", w.projectName, err)
+		if found {
+			server = w.server.UseProject(w.cfg.Project.Name)
+			resources = append(resources, platformResource{kind: resourceProject, name: w.cfg.Project.Name})
+		} else {
+			profilesGone = true
+		}
+	}
+	for _, net := range w.cfg.Networks {
+		resources = append(resources, platformResource{kind: resourceNetwork, name: net.Name})
+	}
+	if !profilesGone {
+		for _, profile := range w.cfg.Profiles {
+			resources = append(resources, platformResource{kind: resourceProfile, name: profile.Name})
 		}
 	}
 
+	for i := len(resources) - 1; i >= 0; i-- {
+		if err := w.removeResource(server, resources[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeResource deletes one resource through server, which is scoped to
+// the suite's project. A resource that is already gone counts as removed.
+func (w *Wrapper) removeResource(server lxd.InstanceServer, r platformResource) error {
+	ctx := context.Background()
+	switch r.kind {
+	case resourceProfile:
+		// The default profile belongs to the project, not the suite
+		if r.name == DefaultProject {
+			return nil
+		}
+		if err := DeleteProfile(ctx, server, r.name); err != nil && !IsNotFound(err) {
+			return err
+		}
+	case resourceNetwork:
+		if err := DeleteNetwork(ctx, server, r.name); err != nil && !IsNotFound(err) {
+			return fmt.Errorf("could not remove network: %w", err)
+		}
+		delete(w.networkNamesToId, r.name)
+	case resourceProject:
+		// Instances must be deleted by node teardown before this point;
+		// LXD refuses to delete a project that still has any
+		instances, err := server.UseProject(r.name).GetInstances(api.InstanceTypeAny)
+		if err == nil && len(instances) > 0 {
+			return fmt.Errorf("project %s still contains %d instance(s), cannot delete", r.name, len(instances))
+		}
+		if err := DeleteProject(ctx, server.UseProject(DefaultProject), r.name); err != nil && !IsNotFound(err) {
+			return fmt.Errorf("failed to delete project %s: %w", r.name, err)
+		}
+	}
 	return nil
 }
 

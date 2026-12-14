@@ -20,3 +20,20 @@ type PlatformManager interface {
 	// Name returns a human-readable name for this platform manager (e.g., "docker", "lxd")
 	Name() string
 }
+
+// ResourceOwner is implemented by platform managers that can take over
+// resources an earlier run left behind, as a resumed run needs, and keep
+// track of which resources they created and which they adopted.
+type ResourceOwner interface {
+	// SetReuseExisting makes Setup adopt a resource that already exists
+	// instead of failing on it. Off by default, so a fresh run never takes
+	// over resources it does not own.
+	SetReuseExisting(reuse bool)
+	// SetRemoveAdopted makes Teardown remove adopted resources as well as
+	// created ones. Off by default. It has no effect on a Teardown without
+	// a Setup before it, which removes every configured resource.
+	SetRemoveAdopted(remove bool)
+	// Resources describes what Setup created and what it adopted, such as
+	// "project dart-test", in creation order.
+	Resources() (created, adopted []string)
+}

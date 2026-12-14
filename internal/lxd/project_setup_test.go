@@ -314,16 +314,14 @@ func TestWrapperSetupRollbackToleratesNotFound(t *testing.T) {
 
 func TestSuiteProjectConfig(t *testing.T) {
 	tests := []struct {
-		name        string
-		config      map[string]string
-		hasNetworks bool
-		want        string // features.networks after; "" for unset
+		name   string
+		config map[string]string
+		want   string // features.networks after
 	}{
-		{"absent with networks", nil, true, "false"},
-		{"absent without networks", nil, false, ""},
-		{"explicit true kept", map[string]string{"features.networks": "true"}, true, "true"},
-		{"explicit false kept", map[string]string{"features.networks": "false"}, true, "false"},
-		{"explicit true without networks", map[string]string{"features.networks": "true"}, false, "true"},
+		{"absent defaults to false", nil, "false"},
+		{"absent among other keys", map[string]string{"limits.instances": "5"}, "false"},
+		{"explicit true kept", map[string]string{"features.networks": "true"}, "true"},
+		{"explicit false kept", map[string]string{"features.networks": "false"}, "false"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -334,7 +332,7 @@ func TestSuiteProjectConfig(t *testing.T) {
 					before[k] = v
 				}
 			}
-			got := suiteProjectConfig(tt.config, tt.hasNetworks)
+			got := suiteProjectConfig(tt.config)
 			assert.Equal(t, tt.want, got["features.networks"])
 			assert.Equal(t, before, tt.config, "the suite's config must not be modified")
 		})
@@ -351,7 +349,7 @@ func TestWrapperSetupProjectNetworksFeature(t *testing.T) {
 		want     string
 	}{
 		{"absent with networks defaults to false", nil, true, "false"},
-		{"absent without networks keeps the true default", nil, false, "true"},
+		{"absent without networks also defaults to false", nil, false, "false"},
 		{"explicit false with networks", map[string]string{"features.networks": "false"}, true, "false"},
 		{"explicit true without networks", map[string]string{"features.networks": "true"}, false, "true"},
 	}
@@ -365,6 +363,11 @@ func TestWrapperSetupProjectNetworksFeature(t *testing.T) {
 			}
 			require.NoError(t, newTestWrapper(f, cfg).Setup())
 			assert.Equal(t, tt.want, f.projects["proj"]["features.networks"])
+			// Without a project of its own networks, the default profile keeps
+			// the host's NIC, so instances that join no suite network still
+			// get one
+			_, hasNIC := f.profiles["proj"][DefaultProject].Devices["eth0"]
+			assert.Equal(t, tt.want == "false", hasNIC, "default profile NIC")
 			if tt.networks {
 				assert.Contains(t, f.networks[DefaultProject], "net1", "bridge created in the default project")
 			}

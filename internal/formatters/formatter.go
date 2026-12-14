@@ -15,6 +15,8 @@ type Formatter interface {
 	PrintSkip(name string, reason string)
 	PrintEmpty()
 	PrintError(err error)
+	// PrintNote prints an informational line, such as what a run kept.
+	PrintNote(message string)
 }
 
 type TaskCompleter interface {
@@ -22,6 +24,12 @@ type TaskCompleter interface {
 	Complete()
 	Fail()
 	Error()
+}
+
+// TaskSkipper is implemented by task completers that can show a task as
+// skipped. Callers fall back to Complete for completers without it.
+type TaskSkipper interface {
+	Skip()
 }
 
 type TestCompleter interface {

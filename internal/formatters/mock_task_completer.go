@@ -9,6 +9,7 @@ type MockTaskCompleter struct {
 	completed bool
 	failed    bool
 	errored   bool
+	skipped   bool
 }
 
 // NewMockTaskCompleter creates a new instance of MockTaskCompleter.
@@ -42,6 +43,20 @@ func (m *MockTaskCompleter) Error() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.errored = true
+}
+
+// Skip marks the task as skipped.
+func (m *MockTaskCompleter) Skip() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.skipped = true
+}
+
+// IsSkipped returns whether the task was skipped.
+func (m *MockTaskCompleter) IsSkipped() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.skipped
 }
 
 // IsCompleted returns whether the task has completed successfully.

@@ -607,13 +607,16 @@ func validateConfiguration(cfg *Configuration) error {
 	if err := validateLxdNodeAddresses(cfg); err != nil {
 		return err
 	}
+	if err := validateCheckpoints(cfg); err != nil {
+		return err
+	}
 	return validateLxdProjectNetworks(cfg.Lxd)
 }
 
 // validateLxdProjectNetworks rejects networks that LXD would refuse to
 // create in the suite project. DART creates every lxd.networks entry as a
 // bridge, and a project with features.networks enabled accepts only OVN
-// networks. DART turns the feature off for a suite with networks unless the
+// networks. DART turns the feature off for every suite project unless the
 // project's config sets it, so only an explicit "true" is an error.
 func validateLxdProjectNetworks(lxd *LxdConfig) error {
 	if lxd == nil || lxd.Project == nil || len(lxd.Networks) == 0 {

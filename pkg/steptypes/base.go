@@ -85,6 +85,7 @@ var stepFactories = map[string]stepFactory{
 	TypeFileTemplate: newFileTemplateStep,
 	TypeSnapshot:     newSnapshotStep,
 	TypeConsole:      newConsoleStep,
+	TypeCheckpoint:   newCheckpointStep,
 }
 
 // CreateOption configures CreateSteps.

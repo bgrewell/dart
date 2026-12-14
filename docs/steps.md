@@ -619,6 +619,62 @@ the capability check happens during step construction, after platform and node
 setup and fact gathering — so a suite that uses snapshots has to be validated by
 running it rather than by `--check`.
 
+#### Checkpoints (`checkpoint`)
+Mark the point in setup that a later run can start from with
+[`--resume`](cli.md#checkpoints-and-resume). The step snapshots its nodes under
+`name`; a run started with `--resume <name>` restores those snapshots and skips
+every setup step up to and including this one. Use it after a slow part of
+setup, such as an OS install, so it runs once rather than on every run.
+
+```yaml
+setup:
+  - name: install the OS
+    node: [vm1, vm2]
+    step:
+      type: execute
+      options: { command: /root/install.sh }
+
+  - name: checkpoint after install
+    node: [vm1, vm2]           # one snapshot per node
+    step:
+      type: checkpoint
+      options:
+        name: post-install     # required
+        # stateful: true       # include running memory (needs CRIU)
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `name` | string | — | Required. The checkpoint's name, which `--resume` takes and which becomes each node's snapshot name. Letters, digits, `.`, `_` and `-`, starting with a letter or digit, at most 63 characters. |
+| `stateful` | bool | `false` | Include the running memory in the snapshots (requires CRIU on the host). A resumed run restores it statefully too. |
+
+Behaviour:
+
+- A list of nodes is expanded as for every step, and each copy snapshots one
+  node. `--resume` resumes all of them and skips all the copies.
+- If a node already has a snapshot with the name, from an earlier run, it is
+  deleted and taken again. The task shows `replacing` while that happens.
+- Before a snapshot without `stateful`, the step runs `sync` in the guest. A
+  disk-only snapshot of a running VM doesn't include the guest's page cache, so
+  without it, files written just before the checkpoint can be missing when the
+  checkpoint is resumed. If `sync` fails or can't run, for example because the
+  guest agent isn't up, the step fails with
+  `could not flush guest filesystems before the checkpoint: …` and no snapshot is
+  taken. There's no option to skip it. A stateful checkpoint captures memory, page
+  cache included, so it doesn't sync.
+- The step needs a node that supports snapshots (`lxd`, `lxd-vm`), and `--resume`
+  needs every node of the checkpoint to support resuming (the same types).
+  Anything else is rejected as the snapshot step is.
+- Checked when the suite loads, and so by `--check`:
+  - a checkpoint is a setup step: one in `teardown:`, or a test with
+    `type: checkpoint`, is an error;
+  - the name is valid as above, and is used by only one setup entry, since
+    `--resume` finds the entry by its name. The name can't come from a template
+    or fact, because it has to be known before any node exists.
+- The snapshots belong to the nodes. On a fresh run, the default
+  [`--cleanup created`](cli.md#cleanup) deletes the nodes, and their snapshots
+  with them, at the end. Run with `--cleanup none` to keep them for `--resume`.
+
 #### Reboot (`reboot`)
 Restart the target node and block until it accepts commands again, so a
 following step cannot race the reboot. Frequently paired with `snapshot` in

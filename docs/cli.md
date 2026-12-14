@@ -37,6 +37,9 @@ Options:
     -var      --vars            -            Override suite variables: key=value[,key=value...]
     -o        --only            -            Run only tests carrying one of these tags: tag=name[,name...]
     -sk       --skip            -            Exclude tests carrying any of these tags: tag=name[,name...]
+    -co       --color           auto         Colorize output: auto (a terminal), always, or never
+    -rs       --resume          -            Resume from the named checkpoint left by an earlier run (with --cleanup none)
+    -cu       --cleanup         -            What to remove at the end: created (default), none, or all
 ```
 
 Flags with no default show `-` in the default column; that is the placeholder
@@ -44,7 +47,8 @@ the usage library prints for an unset string, not a literal value.
 
 Several short forms do not follow from their long names and are worth
 memorising: `-ck` for `--check`, `-ub` for `--until-behavior`, `-var` for
-`--vars`, `-sk` for `--skip`, and `-V` (capital) for `--version`.
+`--vars`, `-sk` for `--skip`, `-rs` for `--resume`, `-cu` for `--cleanup`, and
+`-V` (capital) for `--version`.
 
 DART accepts no positional arguments. The suite file is selected with
 `-c`/`--config`, which defaults to `config.yaml` in the working directory.
@@ -93,9 +97,19 @@ message on stderr and exit 1:
 - `-ub`/`--until-behavior` must be exactly `exit` or `pause`. Any other value
   fails with `Error: until-behavior must be "exit" or "pause" (got "…")`
   rather than silently falling back to `exit`.
+- `-cu`/`--cleanup` must be exactly `created`, `none` or `all`. Any other value
+  fails with `Error: cleanup must be "created", "none" or "all" (got "…")`.
+- Lifecycle flags that cannot mean what they say are rejected:
+  - `--resume` with `--teardown-only`;
+  - `--cleanup` with `--teardown-only`, which always removes everything the
+    suite configures;
+  - `--cleanup` with `--setup-only`, which always keeps everything;
+  - `--cleanup none` with `-i` above 1, because the second iteration's setup
+    would find the first iteration's nodes still there.
 
-Report specs (`-r`) and tag filters (`-o`, `-sk`) are validated as the run
-starts, and `--check` validates them without touching infrastructure.
+Report specs (`-r`), tag filters (`-o`, `-sk`) and the `--resume` checkpoint
+are validated as the run starts, and `--check` validates them without touching
+infrastructure.
 
 ### Verbose Output
 
@@ -173,7 +187,9 @@ runs, in order:
 1. the `teardown:` steps, best-effort — a failing step is reported and the
    sequence continues;
 2. node teardown, in the order the nodes are declared in the config file;
-3. `Teardown` on each configured platform, in reverse declaration order.
+3. `Teardown` on each configured platform, in reverse declaration order. For
+   LXD this removes the suite's profiles, networks and project, including a
+   project left by an earlier run.
 
 Note: when both flags are passed, `--teardown-only` wins. It is evaluated
 first and the setup half never runs.
@@ -192,6 +208,101 @@ docker exec -it mynode bash          # inspect it by hand
 dart -c suite.yaml                   # optionally run the full suite separately
 dart -c suite.yaml --teardown-only   # remove steps, then nodes, then platforms
 ```
+
+### Checkpoints and Resume
+
+Setup that takes a long time, such as installing an operating system from an
+ISO, only needs to run once. A [`checkpoint` step](steps.md#checkpoints-checkpoint)
+snapshots its nodes under a name, and `--resume <name>` starts a later run from
+that snapshot instead of from scratch. The workflow is three commands:
+
+```bash
+dart -c suite.yaml --cleanup none                     # 1. full run; keep the nodes and their checkpoint
+dart -c suite.yaml --resume post-install              # 2. start from the checkpoint, as often as needed
+dart -c suite.yaml --teardown-only                    # 3. remove everything when done
+```
+
+Step 2 keeps the nodes it resumed and removes the rest (see [Cleanup](#cleanup)),
+so it can be repeated. Add `--cleanup none` to keep everything for inspection.
+
+A resumed run:
+
+1. Sets up the platform in reuse mode: an LXD project, network or profile that
+   already exists is adopted instead of being an error. A resource that doesn't
+   exist is created as usual. The project's default profile is still filled in
+   if it's empty.
+2. Checks every node the checkpoint covers before changing any: the instance
+   exists, it has the snapshot, any newer snapshots are later checkpoints of the
+   suite (see below), and the host can serve the node's console. If any check
+   fails, every failure is reported and the run stops with nothing changed: no
+   node is rolled back and no kept node is recreated. As after any error,
+   platform resources this run created are cleaned up as `--cleanup` says, and
+   adopted ones are kept.
+3. Resumes each node the checkpoint covers: the instance is found, rolled back
+   to the snapshot (deleting the suite's later checkpoints first, if they are
+   newer), started and waited on (see
+   [Resuming LXD nodes](node-types.md#resuming-from-a-checkpoint)). Every other
+   node is recreated: DART prints `recreating <node> (not part of checkpoint
+   <name>)`, removes the instance an earlier run may have kept, and sets the
+   node up from scratch.
+4. Gathers facts as usual.
+5. Skips every setup step up to and including the checkpoint step, all its
+   per-node copies included. Each is shown as skipped with the reason
+   `resumed from checkpoint <name>`. The steps after it run, including later
+   checkpoints, which replace their snapshots.
+6. Runs the tests and teardown as usual.
+
+`--resume` is checked before anything is created, and by `--check`:
+
+- the name must belong to a checkpoint step in `setup:`. Otherwise the error
+  lists the checkpoints the suite has;
+- every node the checkpoint covers must be able to resume, which today means
+  `lxd` and `lxd-vm` nodes;
+- the suite must not have a `docker:` block. Resume is LXD-only, and Docker
+  networks and images left by an earlier run would make Docker setup fail;
+- it can't be combined with `--teardown-only`.
+
+`--check --resume <name>` also prints which nodes would be resumed and how many
+setup steps would be skipped. Whether the instance and its snapshot still exist
+is only known when the run starts; if not, the resume fails with an error
+saying to run once without `--resume`, with `--cleanup none`.
+
+`--resume` works with `-i N`: each iteration resumes from the checkpoint again.
+
+**Parallel suites.** Suite projects use the default project's networks unless
+`lxd.project.config` sets `features.networks`, so instances in different
+projects share a network such as `lxdbr0`. LXD refuses two instances with the
+same name on one network: `Instance DNS name "<name>" already used on network`.
+Suites that run at the same time, or keep their nodes with `--cleanup none`
+while another suite runs, need distinct instance names (the node's
+`instance_name` option) or their own `lxd.networks`.
+
+### Cleanup
+
+`-cu`/`--cleanup` says which DART-owned resources, nodes and platform
+resources, a run removes when it ends. It applies to normal teardown and to
+the cleanup after an error alike:
+
+| Mode | Nodes | Platform resources |
+|------|-------|--------------------|
+| `created` (default) | removes the nodes this run created; keeps nodes resumed from a checkpoint | removes what this run created; keeps what it adopted from an earlier run |
+| `none` | keeps every node | keeps every resource |
+| `all` | removes every node, resumed ones too | removes every resource, adopted ones too, in order: profiles, networks, project |
+
+On a fresh run nothing is resumed or adopted, so `created` removes everything,
+as DART always has. Whatever is kept is listed at the end of the run, for
+example `kept (--cleanup none): node vm1, lxd project dart-test, lxd network lan`.
+
+User `teardown:` steps run at the end of a normal run under every mode,
+`none` included. As before, they don't run after an error.
+
+A fresh run that took a checkpoint and then removed its nodes also removed the
+checkpoint's snapshots, and says so at the end: `checkpoint snapshots were
+deleted with their nodes; use --cleanup none to keep them for --resume`.
+
+`--setup-only` and `--until` (with the default `exit` behaviour) already keep
+everything, and `--teardown-only` always removes everything configured, so
+`--cleanup` can't be combined with `--setup-only` or `--teardown-only`.
 
 ### Stopping Early
 
@@ -290,8 +401,12 @@ test list. Any error that ends the run early returns before that phase:
   used to retry or continue past it.
 
 On those paths DART prints `[+] cleaning up after error` and performs node
-teardown and platform teardown only, for the nodes and platforms that finished
-setup, platforms in reverse order. User-defined `teardown:` steps do not run.
+teardown and platform teardown only, as far as [`--cleanup`](#cleanup) allows.
+Nodes are torn down first: every node whose setup was attempted, including one
+whose setup failed part-way, such as an LXD instance that was created but failed
+to start. Without that, its instance would be left behind, still using the
+suite's network, and platform teardown would fail on the network too. Then the
+platforms that finished setup are torn down, in reverse order. User-defined `teardown:` steps do not run.
 `--setup-only` and `--until` with the default `exit` behaviour go further: they
 skip teardown steps *and* node and platform teardown, leaving the environment
 up for inspection.

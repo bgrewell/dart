@@ -31,6 +31,7 @@ type recordingFormatter struct {
 	tasks   []string
 	tests   []string
 	errors  []string
+	notes   []string
 	results struct {
 		pass, fail, skipped, ran int
 		printed                  bool
@@ -89,6 +90,11 @@ func (r *recordingFormatter) PrintSkip(name string, reason string) {
 func (r *recordingFormatter) PrintEmpty() {}
 func (r *recordingFormatter) PrintError(err error) {
 	r.errors = append(r.errors, err.Error())
+}
+func (r *recordingFormatter) PrintNote(message string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notes = append(r.notes, message)
 }
 
 // fakePlatform records lifecycle calls.
@@ -323,7 +329,7 @@ func TestControllerTeardownOnlyRunsTeardownSteps(t *testing.T) {
 }
 
 func TestControllerNodeSetupErrorCleansUpPriorNodes(t *testing.T) {
-	f := newFixture("first", "second")
+	f := newFixture("first", "second", "third")
 	f.nodes["second"].(*trackingNode).setupErr = errors.New("boom")
 
 	tc := f.controller([]*config.TestConfig{
@@ -332,9 +338,50 @@ func TestControllerNodeSetupErrorCleansUpPriorNodes(t *testing.T) {
 	err := tc.Run()
 
 	require.Error(t, err)
-	assert.Contains(t, f.events, "setup:first")
-	assert.Contains(t, f.events, "teardown:first", "successfully set-up node must be cleaned up")
-	assert.NotContains(t, f.events, "teardown:second", "failed node was never set up")
+	assert.Equal(t, []string{"setup:first", "setup:second", "teardown:first", "teardown:second"}, f.events,
+		"the set-up node and the failed one are cleaned up; the one never attempted is not")
+}
+
+// eventPlatform logs its teardown into the fixture's event log, so its
+// order against node teardown can be asserted.
+type eventPlatform struct {
+	fakePlatform
+	f *controllerFixture
+}
+
+func (p *eventPlatform) Teardown() error {
+	p.f.mu.Lock()
+	p.f.events = append(p.f.events, "teardown:platform")
+	p.f.mu.Unlock()
+	return p.fakePlatform.Teardown()
+}
+
+// A node whose Setup created its instance and then failed, such as an LXD
+// instance that failed to start, is removed before the platform: otherwise
+// the platform's network is still in use and both leak.
+func TestControllerFailedNodeSetupTornDownBeforePlatform(t *testing.T) {
+	tests := []struct {
+		name string
+		mode CleanupMode
+		want []string
+	}{
+		{"created", CleanupCreated, []string{"setup:vm", "teardown:vm", "teardown:platform"}},
+		{"all", CleanupAll, []string{"setup:vm", "teardown:vm", "teardown:platform"}},
+		{"none keeps it", CleanupNone, []string{"setup:vm"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture("vm")
+			f.nodes["vm"].(*trackingNode).setupErr = errors.New("error starting instance")
+			platform := &eventPlatform{fakePlatform: fakePlatform{name: "lxd", configured: true}, f: f}
+			tc := NewTestController("suite", []ifaces.PlatformManager{platform}, f.nodes, f.configs,
+				nil, nil, nil, false, false, false, false, false, false, "", "", f.formatter)
+			tc.SetCleanup(tt.mode)
+
+			require.Error(t, tc.Run())
+			assert.Equal(t, tt.want, f.events)
+		})
+	}
 }
 
 func TestControllerPlatformLifecycle(t *testing.T) {

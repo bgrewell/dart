@@ -100,6 +100,12 @@ func (sf *StandardFormatter) printDetails(details interface{}) {
 	}
 }
 
+// PrintNote prints an informational line at the detail indent.
+func (sf *StandardFormatter) PrintNote(message string) {
+	// A failed terminal write leaves nothing to report it to
+	_, _ = fmt.Fprintf(sf.out, "%s%s\n", strings.Repeat(" ", sf.detailIndent-sf.indent), valueRanColor.Sprint(message))
+}
+
 func (sf *StandardFormatter) PrintEmpty() {
 	fmt.Fprintln(sf.out)
 }
@@ -263,6 +269,16 @@ func (s StandardTaskCompleter) Complete() {
 func (s StandardTaskCompleter) Fail() {
 	stream.GetCoordinator().ClearActiveSpinner()
 	s.spinner.StopFail()
+}
+
+// Skip shows the task as skipped.
+func (s StandardTaskCompleter) Skip() {
+	stream.GetCoordinator().ClearActiveSpinner()
+	// The color is a fixed valid name, and a spinner that fails to stop
+	// leaves nothing to report it to
+	_ = s.spinner.StopColors("fgHiYellow")
+	s.spinner.StopCharacter("skipped")
+	_ = s.spinner.Stop()
 }
 
 func (s StandardTaskCompleter) Error() {

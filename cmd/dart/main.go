@@ -56,6 +56,19 @@ type CmdlineFlags struct {
 	Only          *string
 	SkipTags      *string
 	Color         *string
+	Resume        *string
+	Cleanup       *string
+}
+
+// runModes collects the lifecycle flags for validation.
+func (f *CmdlineFlags) runModes() internal.RunModes {
+	return internal.RunModes{
+		Resume:       *f.Resume,
+		Cleanup:      *f.Cleanup,
+		SetupOnly:    *f.SetupOnly,
+		TeardownOnly: *f.TeardownOnly,
+		Iterations:   *f.Iterations,
+	}
 }
 
 type ControllerParams struct {
@@ -239,6 +252,17 @@ func Controller(params ControllerParams) (ctrl *internal.TestController, err err
 		return nil, err
 	}
 	controller.SetTagFilters(onlyTags, skipTags)
+
+	cleanup, err := internal.ValidateRunModes(params.Flags.runModes())
+	if err != nil {
+		return nil, err
+	}
+	controller.SetCleanup(cleanup)
+	resume, err := internal.PlanResume(params.Cfg, *params.Flags.Resume)
+	if err != nil {
+		return nil, err
+	}
+	controller.SetResume(resume)
 	return controller, nil
 }
 
@@ -336,6 +360,8 @@ func main() {
 	cfgFlags.Only = u.AddStringOption("o", "only", "", "Run only tests carrying one of these tags: tag=name[,name...]", "", nil)
 	cfgFlags.SkipTags = u.AddStringOption("sk", "skip", "", "Exclude tests carrying any of these tags: tag=name[,name...]", "", nil)
 	cfgFlags.Color = u.AddStringOption("co", "color", "auto", "Colorize output: auto (a terminal), always, or never", "", nil)
+	cfgFlags.Resume = u.AddStringOption("rs", "resume", "", "Resume from the named checkpoint left by an earlier run (with --cleanup none)", "", nil)
+	cfgFlags.Cleanup = u.AddStringOption("cu", "cleanup", "", "What to remove at the end: created (default), none, or all", "", nil)
 
 	// DART declares no positional arguments, and the usage library indexes
 	// its (empty) argument list for every leftover it finds — so a stray
@@ -388,6 +414,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n%s until-behavior must be \"exit\" or \"pause\" (got %q)\n\n", errorStyle.Sprint("Error:"), *cfgFlags.UntilBehavior)
 		os.Exit(1)
 	}
+	if _, err := internal.ValidateRunModes(cfgFlags.runModes()); err != nil {
+		fmt.Fprintf(os.Stderr, "\n%s %s\n\n", errorStyle.Sprint("Error:"), err)
+		os.Exit(1)
+	}
 
 	if *cfgFlags.Version {
 		fmt.Printf("dart %s (%s, branch %s, built %s)\n", version, rev, branch, date)
@@ -395,7 +425,7 @@ func main() {
 	}
 
 	if *cfgFlags.Check {
-		os.Exit(runCheck(*cfgFlags.ConfigFile, *cfgFlags.Report, *cfgFlags.Vars, *cfgFlags.Only, *cfgFlags.SkipTags))
+		os.Exit(runCheck(*cfgFlags.ConfigFile, *cfgFlags.Report, *cfgFlags.Vars, *cfgFlags.Only, *cfgFlags.SkipTags, *cfgFlags.Resume))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -449,7 +479,7 @@ func main() {
 
 // runCheck validates the configuration — full option parsing for every
 // node, step, and test — and prints the plan without running anything.
-func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue string) int {
+func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue, resumeValue string) int {
 	// Validate flags the run would reject, so --check green means the real
 	// invocation starts
 	if _, err := parseReportSpecs(reportValue); err != nil {
@@ -545,6 +575,11 @@ func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue string) int 
 	if err := internal.CheckArtifactNames(setup, tests, teardown); err != nil {
 		return fail("artifacts", err)
 	}
+	// The same checks a resumed run makes before it starts
+	resume, err := internal.PlanResume(cfg, resumeValue)
+	if err != nil {
+		return fail("resume", err)
+	}
 
 	fmt.Printf("Suite: %s\n", cfg.Suite)
 	fmt.Printf("Nodes: %d\n", len(cfg.Nodes))
@@ -552,6 +587,10 @@ func runCheck(cfgPath, reportValue, varsValue, onlyValue, skipValue string) int 
 		fmt.Printf("  - %s (%s)\n", node.Name, node.Type)
 	}
 	fmt.Printf("Setup steps: %d, Tests: %d, Teardown steps: %d\n", len(setup), len(tests), len(teardown))
+	if resume != nil {
+		fmt.Printf("Resume: from checkpoint %s, resuming %s; skips %d setup step(s)\n",
+			resume.Name, strings.Join(resume.Nodes, ", "), resume.LastIndex+1)
+	}
 	fmt.Println("Configuration valid.")
 	return 0
 }
