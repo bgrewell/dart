@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -199,6 +201,23 @@ func (v *fakeView) GetNetwork(name string) (*api.Network, string, error) {
 		return nil, "", notFound("network " + name)
 	}
 	return &api.Network{Name: req.Name, Type: req.Type, Status: api.NetworkStatusCreated}, "etag", nil
+}
+
+// RawOperation serves the network requests CreateNetwork and DeleteNetwork
+// send through it, answering synchronously: no operation, as a server that
+// handles them in-request does, so the readiness poll runs next.
+func (v *fakeView) RawOperation(method, path string, data any, _ string) (lxd.Operation, string, error) {
+	switch {
+	case method == http.MethodPost && path == "/networks":
+		return nil, "", v.CreateNetwork(data.(api.NetworksPost))
+	case method == http.MethodDelete && strings.HasPrefix(path, "/networks/"):
+		name, err := url.PathUnescape(strings.TrimPrefix(path, "/networks/"))
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, "", v.DeleteNetwork(name)
+	}
+	panic(fmt.Sprintf("fake LXD: unexpected raw operation %s %s", method, path))
 }
 
 func (v *fakeView) DeleteNetwork(name string) error {
