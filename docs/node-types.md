@@ -635,7 +635,7 @@ docker compose -f <compose_file> -p <project_name> down
 | `networks` | list of `{name, ip}` | — | NIC devices attaching the instance to LXD networks. |
 | `boot_wait` | map | — | Replaces the default readiness check; see [Empty VMs and ISO Boot](#empty-vms-and-iso-boot). |
 | `exec_opts` | map | — | Currently one key, `shell`, defaulting to `/bin/bash`. |
-| `project` | string | `default` | LXD project the instance is created in. Not inherited from `lxd.project`. |
+| `project` | string | `lxd.project.name`, else `default` | LXD project the instance is created in. When omitted, the node uses the suite's `lxd: project:`, or LXD's `default` project if the suite names none. Set it to use any other project, including `default` in a suite that defines one. |
 | `instance_name` | string | the node name | The instance's name on the LXD/Incus server. |
 | `console` | map | — | Console access for virtual machines: `{qmp: true}` plus optional `sudo`, `lxd_dir`, `qemu_user`. See [Console access](#console-access). |
 | `socket` | string | auto-detected | Unix socket path; used only when the suite has no top-level `lxd:` block. |
@@ -1106,22 +1106,23 @@ lxd:
   project:
     name: dart-test-project          # required
     description: Test project        # optional
-    config:                          # optional; these four default to "true"
+    config:                          # optional; defaults shown
       features.images: "true"
       features.profiles: "true"
-      features.networks: "true"
+      # "false" by default when lxd.networks is set, "true" otherwise
+      features.networks: "false"
       features.storage.volumes: "true"
-      # e.g. features.networks: "false" to share the default project's networks
 
-  # Networks are created within the project, always as bridges
+  # Networks are always bridges. With features.networks "false" they are
+  # created in the default project and shared with this one
   networks:
     - name: test-network
       subnet: 10.100.0.0/24   # required; must be valid CIDR notation
       gateway: 10.100.0.1     # required; must be a valid IP address
       nat: true               # optional; defaults to true when omitted
 
-  # Profiles are created within the project
-  # The default profile is automatically copied
+  # Profiles are created within the project. The project's default profile
+  # is filled in from the default project's (see below)
   profiles:
     - name: custom-profile
       description: Custom profile for tests
@@ -1139,8 +1140,7 @@ nodes:
   - name: test-container
     type: lxd
     options:
-      # Required: instances are NOT placed in lxd.project automatically
-      project: dart-test-project
+      # project: is optional: nodes use lxd.project when they don't set one
       image: ubuntu:24.04
       instance_type: container
       profiles: [default, custom-profile]
@@ -1155,14 +1155,34 @@ nodes:
   `project name cannot be empty`. `description` and `config` are optional and are
   not validated.
 - All four `features.*` keys in the example are DART's own defaults rather than
-  requirements. They are injected as `"true"` only when absent from `config`, so
-  omitting `config:` entirely produces an identical project. Values are plain
-  strings and must be quoted in YAML.
+  requirements, injected only when absent from `config`, so omitting `config:`
+  entirely produces an identical project. `features.images`, `features.profiles`
+  and `features.storage.volumes` default to `"true"`. `features.networks` defaults
+  to `"false"` when the suite declares `lxd.networks` and to `"true"` otherwise.
+  Values are plain strings and must be quoted in YAML.
 - Any value supplied for one of those keys is passed through unchanged — setting
   `features.networks: "false"`, for example, makes the project inherit that resource
   class from LXD's `default` project instead of owning its own copy. Other LXD
   project configuration keys may also be set; DART forwards the map verbatim and
   only fills in the four defaults.
+- **Networks and `features.networks`.** DART creates every `lxd.networks` entry as
+  a bridge, and LXD accepts only OVN networks in a project with `features.networks`
+  enabled. It rejects a bridge there with
+  `Network type does not support non-default projects`. So when the suite declares
+  `lxd.networks`, DART turns the feature off unless `lxd.project.config` sets it.
+  The bridges are then created in the `default` project, the suite project's
+  instances can attach to them, and teardown still deletes them. Setting
+  `features.networks: "true"` together with `lxd.networks` is rejected when the
+  suite loads, with an error pointing at the first network. `"true"` is useful
+  only without `lxd.networks`, with OVN networks that exist outside DART.
+- **The project's default profile.** With `features.profiles` on (the default), LXD
+  gives the new project its own `default` profile, created empty, with no root
+  disk. DART fills an empty default profile with the default project's default
+  profile: its config and devices. With `features.networks` on, a `nic` device
+  whose `network:` names a default-project network is left out, because that
+  network does not exist in the project. Nodes attach their NICs through their
+  `networks:` option. A default profile that already has devices or config is left
+  unchanged.
 
 **Network fields:**
 
@@ -1222,17 +1242,16 @@ nodes:
 
 **Important Notes:**
 
-- The default profile is automatically copied to new projects.
-- Projects are created during setup and deleted during teardown.
-- Each `lxd` node must set `project:` explicitly to be created inside
-  `lxd.project`. Omitting it makes the node use LXD's `default` project: an unset
-  `project` defaults to the literal `"default"`, and the node's LXD client is
-  captured when the node is constructed — before the LXD platform setup switches the
-  wrapper's server to the configured project. The instance is therefore created in
-  `default` even though `lxd.networks` and `lxd.profiles` were created inside the
-  named project. A node that then references one of those project-scoped networks or
-  profiles fails, and project teardown, which only enumerates instances inside the
-  named project, does not see the stray instance.
+- The default profile is filled in for new projects, as described above.
+- Projects are created during setup and deleted during teardown. If platform setup
+  fails partway, DART deletes the profiles, networks and project that setup had
+  already created, newest first, before reporting the error, so nothing is left
+  behind and a retry starts clean.
+- An `lxd` or `lxd-vm` node without its own `project:` is created inside
+  `lxd.project`, so it can use the networks and profiles created there. A node that
+  sets `project:` uses that project instead, including `project: default` to stay
+  outside the suite's project. Instances in another project are outside the suite
+  project's teardown and the networks and profiles DART created in it.
 - A profile declared under `lxd.profiles` is attached to nothing unless a node names
   it in `profiles:`; likewise a network under `lxd.networks` is joined only by nodes
   that name it in `networks:`.

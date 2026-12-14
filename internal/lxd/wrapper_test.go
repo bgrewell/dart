@@ -131,3 +131,25 @@ func TestSocketConfiguration(t *testing.T) {
 	}
 	assert.Equal(t, "/custom/path/lxd.socket", cfg3.Socket)
 }
+
+func TestWrapperProjectName(t *testing.T) {
+	tests := []struct {
+		name string
+		w    *Wrapper
+		want string
+	}{
+		{"nil wrapper", nil, ""},
+		{"no lxd block", &Wrapper{}, ""},
+		{"lxd block without project", &Wrapper{cfg: &config.LxdConfig{}}, ""},
+		{"project configured", &Wrapper{cfg: &config.LxdConfig{Project: &config.LxdProjectConfig{Name: "dart-test"}}}, "dart-test"},
+		// Known from configuration, before Setup scopes the server
+		{"before setup", &Wrapper{cfg: &config.LxdConfig{Project: &config.LxdProjectConfig{Name: "p"}}, projectName: ""}, "p"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.w.ProjectName(); got != tt.want {
+				t.Errorf("ProjectName() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

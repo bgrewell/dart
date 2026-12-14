@@ -38,6 +38,28 @@ func extractLocations(data []byte, filePath string, cfg *Configuration) {
 			populateStepLocations(valNode, filePath, cfg.Setup)
 		case "teardown":
 			populateStepLocations(valNode, filePath, cfg.Teardown)
+		case "lxd":
+			if cfg.Lxd != nil {
+				populateLxdNetworkLocations(valNode, filePath, cfg.Lxd.Networks)
+			}
+		}
+	}
+}
+
+// populateLxdNetworkLocations sets Loc on each lxd.networks entry by
+// matching sequence index.
+func populateLxdNetworkLocations(lxdMap *yaml.Node, filePath string, networks []*LxdNetworkConfig) {
+	if lxdMap.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(lxdMap.Content); i += 2 {
+		if lxdMap.Content[i].Value != "networks" || lxdMap.Content[i+1].Kind != yaml.SequenceNode {
+			continue
+		}
+		for j, item := range lxdMap.Content[i+1].Content {
+			if j < len(networks) && networks[j] != nil {
+				networks[j].Loc = SourceLocation{File: filePath, Line: item.Line, Column: item.Column}
+			}
 		}
 	}
 }

@@ -25,13 +25,18 @@ lxd:
     name: dart-test-project
     description: Test project for DART integration tests
     config:
-      # Project features - these are set to true by default
+      # Project features - DART's defaults, used unless given here
       features.images: "true"
       features.profiles: "true"
-      features.networks: "true"
+      # DART's networks are bridges, and LXD allows only OVN networks in a
+      # project that has its own networks. So with lxd.networks set this
+      # defaults to "false" (shown here for clarity), and "true" is rejected.
+      # The bridge below is created in the default project, shared with this
+      # one, and still removed at teardown.
+      features.networks: "false"
       features.storage.volumes: "true"
   
-  # Networks will be created within the project
+  # Networks are bridges, created in the default project (see above)
   networks:
     - name: test-network
       type: bridge
@@ -39,7 +44,8 @@ lxd:
       gateway: 10.100.0.1
   
   # Custom profiles will be created within the project
-  # The default profile is automatically copied from the default project
+  # The project's default profile starts empty; DART fills it from the
+  # default project's default profile so instances get a root disk
   profiles:
     - name: test-profile
       description: Profile for test containers
@@ -49,15 +55,17 @@ lxd:
 
 # Define the nodes that will be used in the test suite
 nodes:
-  # Node using the project defined above
-  # The project will be automatically selected from the lxd.project configuration
+  # Node using the project defined above. A node without its own project:
+  # is created in lxd.project (dart-test-project here); with no lxd.project
+  # it would use LXD's default project
   - name: project-container-1
     type: lxd
     options:
       image: ubuntu:24.04
       instance_type: container
-      # Optional: explicitly specify a different project
-      # project: dart-test-project
+      # Optional: set project: to use a different project instead; it wins
+      # over lxd.project (project: default keeps the node out of it)
+      # project: some-other-project
       exec_opts:
         shell: /bin/bash
 
@@ -97,7 +105,7 @@ setup:
       type: execute
       options:
         command: apt-get update -qq
-        timeout: 120
+        timeout: 300
 
   - name: Update container 2
     node: project-container-2
@@ -105,7 +113,7 @@ setup:
       type: execute
       options:
         command: apt-get update -qq
-        timeout: 120
+        timeout: 300
 
 # Tests to execute
 tests:

@@ -190,6 +190,8 @@ type LxdNetworkConfig struct {
 	// set to false for air-gapped networks where instances must not reach
 	// the internet from the moment they boot.
 	Nat *bool `json:"nat,omitempty" yaml:"nat,omitempty"`
+	// Loc is the entry's position in the suite file, for error messages
+	Loc SourceLocation `json:"-" yaml:"-"`
 }
 
 // LxdProfileConfig is the configuration for an LXD profile
@@ -584,7 +586,30 @@ func validateConfiguration(cfg *Configuration) error {
 			}
 		}
 	}
-	return nil
+	return validateLxdProjectNetworks(cfg.Lxd)
+}
+
+// validateLxdProjectNetworks rejects networks that LXD would refuse to
+// create in the suite project. DART creates every lxd.networks entry as a
+// bridge, and a project with features.networks enabled accepts only OVN
+// networks. DART turns the feature off for a suite with networks unless the
+// project's config sets it, so only an explicit "true" is an error.
+func validateLxdProjectNetworks(lxd *LxdConfig) error {
+	if lxd == nil || lxd.Project == nil || len(lxd.Networks) == 0 {
+		return nil
+	}
+	if lxd.Project.Config["features.networks"] != "true" {
+		return nil
+	}
+	net := lxd.Networks[0]
+	return &ConfigError{
+		Message: fmt.Sprintf(`lxd network %q is a bridge, but project %q sets features.networks: "true", `+
+			"and LXD allows only OVN networks in a project with its own networks. "+
+			`Remove the setting or set it to "false": the bridge is then created in the default project, `+
+			"where the suite project's instances can use it, and is still removed at teardown",
+			net.Name, lxd.Project.Name),
+		Location: net.Loc,
+	}
 }
 
 func processLoadFromDirectives(data []byte, location string) (processed []byte, fragments []string, err error) {
