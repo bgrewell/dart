@@ -38,6 +38,16 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 				if !p.IsRef {
 					continue
 				}
+				if rest, isFact := strings.CutPrefix(p.Ref, "env."+procedure.ReservedEnvValue+"."); isFact {
+					// A node's facts exist once the environment is set up:
+					// only the node is checked now
+					ok = false
+					if err := r.checkNodeFact(rest); err != nil && !seen[p.Ref] {
+						errs = append(errs, err)
+					}
+					seen[p.Ref] = true
+					continue
+				}
 				if strings.HasPrefix(p.Ref, "steps.") || unboundInput(proc, r, p.Ref) {
 					ok = false
 					continue

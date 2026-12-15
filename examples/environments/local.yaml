@@ -1,0 +1,21 @@
+# An environment of this machine alone. Procedures run on its local node
+# when they name no target; the values fill {{env.name}}.
+#
+#   dart run examples/procedures/environment-reach.yaml --env examples/environments/local.yaml
+#
+# (environment-reach needs the app node of lxd.yaml; this file shows the
+# format, and any procedure that only targets local runs against it.)
+version: 1
+kind: environment
+
+id: local
+title: This machine
+
+nodes:
+  - name: local
+    type: local
+
+values:
+  greeting: hello
+  # Values may read DART's environment and secrets, never inputs
+  home: "{{os.HOME}}"

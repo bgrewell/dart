@@ -6,12 +6,10 @@ with. A suite runs procedures with specific inputs and checks the outcome
 each case expects. The format is described in the
 [evolution plan](design/evolution-plan.md), section 8.
 
-`dart validate` checks definitions, `dart run` runs a procedure on the
-local machine with the `cli.exec` and `http.request` actions, and
-`dart test` runs a suite's cases. Script and manual steps and environment
-files come in later releases; `dart run` refuses a procedure that uses
-them before anything runs. Legacy suites (`dart -c suite.yaml`) are
-unchanged and are checked with `--check`.
+`dart validate` checks definitions, `dart run` runs a procedure, on the
+local machine or against an [environment](#environments) of containers,
+VMs and remote hosts, and `dart test` runs a suite's cases. Legacy suites
+(`dart -c suite.yaml`) are unchanged and are checked with `--check`.
 
 The published JSON Schema, for editors and other tools, is
 [`schema/procedure-v1.json`](schema/procedure-v1.json). The schema checks
@@ -32,18 +30,23 @@ dart validate --format json ./procedures
   as `cli.exit_code` on an `http.request` or script step, is an error,
   reported exactly as `dart run` reports it.
 - **Directories:** in a directory, `dart validate` reads every `*.yaml` and
-  `*.yml` file that declares `kind: procedure` or `kind: suite`, or that has
+  `*.yml` file that declares `kind: procedure`, `kind: suite` or
+  `kind: environment`, or that has
   `version: 1`, so a misspelt or missing kind is reported rather than
   skipped. Other YAML files are skipped: legacy suites, compose files
   (`version: "3"`) and Kubernetes manifests. Hidden directories are
   skipped. An empty file is skipped with a warning. A directory with no
   definitions at all gives the warning "no procedures or suites found".
-- **Files:** a file named on the command line must be a procedure or a
-  suite.
+- **Files:** a file named on the command line must be a procedure, a
+  suite or an environment.
+- **Environments:** an environment's nodes, docker and lxd blocks get the
+  checks `dart -c --check` makes; see [Environments](#environments).
 - **Only the paths given are read.** A suite whose procedures live in
   other files needs those files, or their directory, on the command line.
 - **Output:** one line per problem, as `path:line:col: error|warning:
-  message`, then a summary line.
+  message`, then a summary line. The summary counts environments too,
+  when there are any: `valid: 3 procedures, 1 suite, 2 environments; 0
+  errors, 0 warnings`.
 
   ```text
   login.yaml:18:14: error: decide of step "submit" names outcome "locked", which is not defined (outcomes: invalid-credentials)
@@ -51,7 +54,8 @@ dart validate --format json ./procedures
   ```
 
   With `--format json` the result is one JSON object: `valid`,
-  `procedures`, `suites`, `errors`, `warnings` and `issues`. Each issue has
+  `procedures`, `suites`, `environments`, `errors`, `warnings` and
+  `issues`. Each issue has
   `file`, `line`, `column`, `severity` and `message`.
 - **Exit codes:** `0` when there are no errors (warnings are allowed), and
   `2` for invalid definitions or a usage error.
@@ -68,12 +72,15 @@ dart run login.yaml --input user=ada            # a file
 dart run auth.login --path ./procedures         # an id, found under --path
 dart run login.yaml --format json               # the result as JSON
 dart run login.yaml --expect-outcome locked     # a run that must end locked
+dart run deploy.yaml --env lab.yaml             # against an environment
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--input name=value` | A procedure input; repeatable. The value is converted to the input's type: `integer`, `number`, or `boolean` (`true` or `false` only). Everything after the first `=` is the value. Inputs not given take their defaults; a missing required input is an error. |
-| `--env-value name=value` | The value of `{{env.name}}`; repeatable. Environment files take over in a later release. |
+| `--env file\|id` | Run against an [environment](#environments): a `kind: environment` file, or its id, looked up under `--path`. Its nodes are set up before the first step and cleaned up after the last. |
+| `--cleanup created\|none\|all` | What to remove when the run ends (default `created`). Needs `--env`. See [Cleanup](#cleanup). |
+| `--env-value name=value` | The value of `{{env.name}}`; repeatable. It overrides the environment's value of the same name. |
 | `--secrets file` | A YAML file of `name: value` secrets for `{{secret.name}}`. |
 | `--path dir` | Where to look for a procedure given by id (default `.`). |
 | `--expect-outcome name` | The outcome the run must end with to pass (default: the procedure's default outcome). It must be one of the procedure's outcomes, or the run is refused (exit `2`); a procedure without an `outcomes` block has only `success`. See [Outcomes](#outcomes). |
@@ -99,15 +106,21 @@ What happens, in order:
    and `os` reference in the procedure is resolved, and every `cli.exec`
    and script `target` is checked, including one given by a reference such as
    `{{input.node}}`. Problems, such as a missing required input, an
-   unset `env` value, a missing secret, an unreadable secrets file or a
-   target with no node, are reported all together, and nothing runs
-   (exit `2`). The refused run is still recorded, with completion
-   `refused`.
-4. **Steps.** The steps run in order. The first step that fails or errors
+   unset `env` value, a missing secret, an unreadable secrets file, a
+   target the environment does not define, or an `env.nodes` reference
+   to a node it does not define, are reported all together, and nothing
+   runs (exit `2`). Nothing has been created yet. The refused run is
+   still recorded, with completion `refused`.
+4. **Environment setup**, with `--env`: its platforms, then its nodes.
+   If setup fails, the steps are skipped and the run's status is
+   `error` (exit `5`); what was created is still cleaned up.
+5. **Steps.** The steps run in order. The first step that fails or errors
    ends the run, and the steps after it are skipped. A decision point can
    end the steps early with an outcome; when they all pass, the default
    outcome's assertions run as a final check. See [Outcomes](#outcomes).
    Everything is recorded in the run directory as it happens.
+6. **Cleanup** of the environment, however the run ended: a failed step,
+   an error, an outcome, or Ctrl-C. See [Cleanup](#cleanup).
 
 `dart run` on a suite is refused: run suites with
 [`dart test`](#suites-and-dart-test).
@@ -241,7 +254,7 @@ Encode such a secret before it goes into a URL, or send it in a header.
 | `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
 | `3` | `unclassified`: a decision point where nothing passed, or a script's claim or a manual step's answer reached an outcome whose assertions did not pass. |
 | `4` | `incomplete`: a manual step was blocked, because nobody could answer or no answer came in time. |
-| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
+| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the environment could not be set up; the run was interrupted (Ctrl-C); or the run record could not be created or written. A run that would otherwise exit `0` exits `5` when its environment could not be cleaned up; a run that already failed keeps its code, and the cleanup failure is reported with it. |
 
 A procedure that reaches a non-default outcome does not pass by default,
 so a CI job running `dart run` cannot mistake "quota exceeded" for
@@ -263,8 +276,9 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── events.jsonl         what happened, one event per line
 ├── results.json         the result, as dart run --format json prints it
 ├── junit.xml            the result for CI test panels
+├── environment.json     with --env: the environment's nodes, their types and facts
 ├── definitions/
-│   └── examples/procedures/local-hello.yaml   the procedure, those it requires, and their scripts
+│   └── examples/procedures/local-hello.yaml   the procedure, those it requires, their scripts, and the environment
 ├── logs/
 │   └── <step id>.stderr.log   what a script step's script wrote on stderr
 └── files/
@@ -296,6 +310,8 @@ and `step.finished`), and, where they apply, `step`, `action`,
 | Type | When |
 |---|---|
 | `run.started` | The run starts. |
+| `environment.setup.started` | With `--env`: the environment's setup starts. |
+| `environment.setup.finished` | Its setup ended: `status` is `passed`, `error` or `canceled`, `message` the error, and `items` each platform and node with its `kind`, `name`, `action` and `status`. |
 | `step.started` | A step starts; `message` is its title. |
 | `manual.confirmed` | A manual step was confirmed: `value` is the confirmation. |
 | `manual.blocked` | A manual step was blocked: `message` says why. |
@@ -310,6 +326,8 @@ and `step.finished`), and, where they apply, `step`, `action`,
 | `decision.unclassified` | Nothing passed: `message` lists each set's passing and failing assertions. |
 | `decision.ambiguous` | More than one set passed in the same round. |
 | `step.finished` | A step ended, or was skipped. |
+| `environment.cleanup.started` | The environment's cleanup starts, after the last step. |
+| `environment.cleanup.finished` | Its cleanup ended, as `environment.setup.finished`; what `--cleanup` kept has status `kept`. |
 | `run.finished` | The run ended: `status` is the run's status. |
 
 ```json
@@ -375,7 +393,15 @@ still fails the job.
     }
   }],
   "inputs": { "name": "Ada", "times": 2 },   // secret inputs show as ***
-  "env_values": {},                   // the --env-value values
+  "env_values": {},                   // the env values: the environment's, with --env-value over them
+  "environment": {                    // with --env
+    "id": "lab",
+    "path": "environments/lab.yaml",  // as in definitions
+    "sha256": "3b1c…",
+    "git": { "commit": "…", "dirty": false, "path": "environments/lab.yaml" },
+    "nodes": [{ "name": "app", "type": "lxd" }],
+    "cleanup_mode": "created"
+  },
   "secrets": [],                      // the names of the secrets used, never their values
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
@@ -565,7 +591,7 @@ do.
 | Flag | Meaning |
 |---|---|
 | `--case id` | Run only this case; repeatable. |
-| `--env-value`, `--secrets`, `--path`, `--format`, `--color`, `-v` | As for `dart run`. `--path` is where the cases' procedures are found, and where a suite given by id is looked up. `-v` also shows each case's steps. |
+| `--env`, `--cleanup`, `--env-value`, `--secrets`, `--path`, `--format`, `--color`, `-v` | As for `dart run`. `--path` is where the cases' procedures are found, and where a suite given by id is looked up. `-v` also shows each case's steps. |
 | `--artifacts-dir dir` | The suite's run record (default `dart-artifacts/<run id>/`). |
 
 `--input` is refused: case inputs come from the suite. So is
@@ -580,9 +606,14 @@ What happens, in order:
    be, no case runs and the suite is refused (exit `2`); the refused
    suite is recorded. A secret given to a case's input is redacted
    everywhere, like any other.
-3. **Cases**, in the suite's order. Each case's procedure has its own
-   pre-flight; a case it refuses is recorded as refused, with status
-   `error`, and the next case runs.
+3. **Environment setup**, once for the suite, with `--env`. If it fails,
+   no case runs: every case is recorded with status `error` and the
+   setup's error (exit `5`).
+4. **Cases**, in the suite's order, all against the same environment.
+   Each case's procedure has its own pre-flight; a case it refuses is
+   recorded as refused, with status `error`, and the next case runs.
+5. **Cleanup** of the environment, once, after the last case, however
+   the suite ended.
 
 Ctrl-C cancels the running case; the cases after it are recorded with
 status `canceled`, verdict `fail` and no run directory, and the suite's
@@ -607,7 +638,7 @@ The first that applies:
 | Code | Meaning |
 |---|---|
 | `2` | A usage error, an invalid definition, a run directory that is not empty, or a reference in the cases' inputs that cannot be resolved. No case ran. |
-| `5` | A case errored or was refused, the suite was canceled, or a run record could not be written. |
+| `5` | A case errored or was refused, the environment could not be set up, the suite was canceled, or a run record could not be written; or the environment could not be cleaned up, when every case passed. |
 | `4` | A case is incomplete. |
 | `3` | A case is unclassified. |
 | `1` | A case failed, or ended with an outcome it did not expect. |
@@ -621,7 +652,8 @@ dart-artifacts/run-20261215T032420Z-41e87f/
 ├── events.jsonl         suite.started, case.started, case.finished, suite.finished
 ├── results.json         the suite's result, as dart test --format json prints it
 ├── junit.xml            one testcase per case
-├── definitions/         the suite, and the procedures its cases ran
+├── environment.json     with --env, as for dart run; the cases' records have none
+├── definitions/         the suite, the procedures its cases ran, and the environment
 └── cases/
     └── <case id>/       the case's own run record, as dart run writes it
 ```
@@ -634,13 +666,171 @@ worst of its cases'), `started`, `ended`, `duration_ms`, `run_dir`, and
 relative to the suite's; its `files` are the suite's own, and each case's
 manifest lists the case's.
 
+## Environments
+
+An environment says where a procedure runs: the containers, VMs and
+remote hosts it needs, and the values that differ from one place to
+another. It is its own file, so one procedure runs against a laptop, a
+lab and staging without change:
+
+```bash
+dart run examples/procedures/environment-reach.yaml --env examples/environments/lxd.yaml
+dart run deploy.yaml --env lab --path ./definitions   # by id
+dart test smoke-suite.yaml --env lab.yaml             # every case against one environment
+```
+
+```yaml
+version: 1
+kind: environment
+
+id: lxd
+title: An Ubuntu container on LXD
+
+lxd:
+  project:
+    name: dart-procedures
+
+nodes:
+  - name: app
+    type: lxd
+    options:
+      image: ubuntu:noble
+
+values:
+  marker: /root/dart-environment-marker
+  api_token: "Bearer {{secret.api_token}}"
+```
+
+| Key | Meaning |
+|---|---|
+| `version`, `kind`, `id` | Required: `1`, `environment`, and the environment's id. |
+| `title`, `description` | Optional text. |
+| `nodes` | The nodes, written exactly as in a legacy suite: `local`, `ssh`, `docker`, `docker-compose`, `lxd` and `lxd-vm`, with their options and `facts`. |
+| `docker`, `lxd` | The platforms the nodes need, exactly as in a legacy suite: networks, images, projects, profiles. |
+| `values` | Names and values for `{{env.<name>}}`: strings, numbers or booleans. |
+
+Examples are in [`examples/environments/`](../examples/environments).
+
+**Checks.** `dart validate` checks an environment file's keys strictly,
+like any definition, and checks its `nodes`, `docker` and `lxd` blocks as
+`dart -c --check` checks a legacy suite's: node types, duplicate names,
+each node type's options, `!!load_from(dir)` includes. It connects to
+nothing. A node named `local` must be of type `local`. Write the file as
+a block mapping, one top-level key per line.
+
+**References.** `values` may refer to `{{os.X}}` and `{{secret.x}}`,
+and nothing else; a secret given to a value is redacted wherever the
+value goes. The `nodes`, `docker` and `lxd` blocks may not hold
+references: put a setting that changes into `values`. Node credentials
+(SSH and sudo passwords, LXD trust tokens) cannot come from secrets yet.
+
+### Values and `--env-value`
+
+`{{env.<name>}}` is the environment's value of that name, unless
+`--env-value name=value` gives one: the command line wins, so a run can
+change one setting without a new file. A run without `--env` takes its
+values from `--env-value` alone. `nodes` is not a value name: it is
+where [node facts](#node-facts) are.
+
+### Targets
+
+A step's `target` names one of the environment's nodes. `local`, this
+machine, is always a target, unless the environment defines its own
+`local` node. A run without `--env` has only `local`. Pre-flight checks
+every target, and a target the environment does not define stops the
+run before anything is created:
+
+```text
+pre-flight: step "deploy": node web is not defined in environment lab (its nodes are app, db, local)
+```
+
+### Node facts
+
+`{{env.nodes.<node>.<fact>}}` is a fact about a node, gathered once the
+node is set up: what the node's platform reports, plus the node's
+configured `facts` commands, as in legacy suites. LXD and Docker nodes
+report their addresses: `ipv4` and `ipv6`, the first global address of
+each family, and `ipv4.<interface>` for each interface. Pre-flight
+checks the node exists; the fact is read when the step runs, and a
+missing fact is that step's error. The implicit `local` node has no
+facts.
+
+```yaml
+  - id: reach
+    title: Reach the app node from this machine
+    action:
+      type: cli.exec
+      command: curl -fsS http://{{env.nodes.app.ipv4}}:8080/health
+```
+
+`environment.json` in the run record has every node's facts, redacted.
+
+### Cleanup
+
+When the run ends, however it ends, the environment is cleaned up:
+
+| `--cleanup` | Removes |
+|---|---|
+| `created` (default) | What this run created: the nodes it set up, and the platform resources (networks, projects, profiles) it created. Anything that already existed is left. |
+| `none` | Nothing. What was created is listed as kept, for inspection. |
+| `all` | Everything the environment defines, including what already existed. |
+
+These are the legacy `--cleanup` modes. Nodes are removed in the reverse
+of the order they were set up, then platforms. A node whose setup failed
+part-way is removed too. Cleanup tries everything, and reports what it
+could not remove.
+
+Ctrl-C during setup stops before the next node or platform (the one
+being created is finished first), then cleans up. Ctrl-C during the
+steps ends the running step, then cleans up.
+
+`--resume` is not available for procedures yet, so a later run cannot
+reuse what `--cleanup none` kept: its setup fails because the project or
+instance already exists. Remove what was kept by hand (for LXD,
+`lxc delete --force <instance> --project <project>`, then
+`lxc project delete <project>`). After a setup failure, even `all`
+removes only what the run set up, as in legacy suites.
+
+```text
+examples.environment-reach Reach an environment's node
+
+  environment set up: ✓ lxd platform, ✓ app  17.257s
+
+  ✓ write-marker  Write a marker on the app node  142ms
+  ✓ os  Read the app node's OS with a script  366ms
+  ✓ reach  Reach the app node from this machine  15ms
+  environment cleaned up: ✓ app, ✓ lxd platform  8.954s
+
+passed in 26737ms: 3 passed; outcome success
+```
+
+### The lifecycle
+
+1. **Validate** the procedure and the environment. Nothing is created.
+2. **Record:** the run directory is created; the environment file is
+   copied into `definitions/` and named in the manifest.
+3. **Pre-flight:** values, targets and node references are checked.
+   Nothing is created.
+4. **Environment setup:** platforms, then nodes, then node facts.
+   `environment.setup.started` and `environment.setup.finished` record
+   each item. A setup failure skips the steps: status `error`, exit `5`.
+5. **Steps.**
+6. **Cleanup**, always: `environment.cleanup.started` and
+   `environment.cleanup.finished`.
+7. **Finish:** `results.json` has an `environment` block with the
+   setup and cleanup stages, their status, duration and items, and the
+   record is closed.
+
+`dart test` sets the environment up once, before the first case, and
+cleans it up once, after the last.
+
 ## Files
 
 Each file holds one YAML document with one definition:
 
 ```yaml
 version: 1          # required; the number 1
-kind: procedure     # procedure or suite
+kind: procedure     # procedure, suite or environment
 id: deployments.create
 ```
 
@@ -1052,7 +1242,8 @@ inside the braces are allowed.
 | Namespace | Meaning | Checked by `dart validate` |
 |---|---|---|
 | `input.<name>` | A procedure input. | The input must be declared. |
-| `env.<name>` | A value for the environment; `--env-value` for now. | No |
+| `env.<name>` | A value of the [environment](#environments): its `values`, or `--env-value`. | No |
+| `env.nodes.<node>.<fact>` | A fact about one of the environment's nodes, such as its address: see [Node facts](#node-facts). Read when the step runs. | The form; pre-flight checks the node exists. |
 | `secret.<name>` | A secret: the `--secrets` file, or `DART_SECRET_<NAME>`. | No |
 | `os.<name>` | A variable of DART's process environment. | No |
 | `steps.<id>.outputs.<name>` | An earlier step's output. | The step must run earlier and declare the output. |
@@ -1108,7 +1299,7 @@ Runs a shell command (`/bin/sh`) on a node.
 | Parameter | Meaning |
 |---|---|
 | `command` | Required. The command. |
-| `target` | The node (default `local`, the only node until environment files arrive). |
+| `target` | The node (default `local`): one of the [environment's](#environments) nodes, or `local`. |
 | `env` | A mapping of environment variables for the command. |
 | `workdir` | The directory to run in. |
 | `timeout` | How long to wait, such as `30s` (default: no limit). A command that times out is an error, and is killed with every process it started: see [Timeouts](#timeouts-and-killing). |

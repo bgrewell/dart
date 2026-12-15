@@ -111,10 +111,46 @@ type Manifest struct {
 	EnvValues   map[string]any `json:"env_values"`
 	// Secrets names the secrets the run used, never their values.
 	Secrets []string `json:"secrets"`
+	// Environment is the environment the run executed against; nil when
+	// it had none.
+	Environment *ManifestEnvironment `json:"environment,omitempty"`
 	// Cases are a suite's cases, each with its own run record under
 	// cases/; files lists only the suite's own files.
 	Cases []ManifestCase `json:"cases,omitempty"`
 	Files []File         `json:"files"`
+}
+
+// ManifestEnvironment is the environment a run executed against: its
+// file, copied into definitions/, the nodes it defines and how cleanup
+// was done.
+type ManifestEnvironment struct {
+	ID string `json:"id"`
+	// Path is where its file is under definitions/.
+	Path        string         `json:"path"`
+	SHA256      string         `json:"sha256"`
+	Git         *Git           `json:"git,omitempty"`
+	Nodes       []ManifestNode `json:"nodes"`
+	CleanupMode string         `json:"cleanup_mode"`
+}
+
+// ManifestNode is a node of an environment.
+type ManifestNode struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// EnvironmentFile is the record's description of its environment: the
+// nodes, their types and their facts.
+const EnvironmentFile = "environment.json"
+
+// WriteEnvironment writes environment.json from v, redacted.
+func (r *Recorder) WriteEnvironment(v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = []byte(r.opts.Redactor.String(string(data)) + "\n")
+	return r.writeRecordFile(EnvironmentFile, data, fileInfo{kind: KindRecord, source: SourceDART, mediaType: "application/json"})
 }
 
 // The kinds of run record.
@@ -224,6 +260,17 @@ type Meta struct {
 	SecretInputs []string
 	EnvValues    map[string]string
 	Secrets      []string
+	// Environment is the run's environment, whose file must have been
+	// added with AddDefinition; nil when it has none.
+	Environment *EnvironmentMeta
+}
+
+// EnvironmentMeta is what the manifest says of a run's environment
+// beside its file.
+type EnvironmentMeta struct {
+	ID          string
+	Nodes       []ManifestNode
+	CleanupMode string
 }
 
 // Finish ends the record: it closes the event stream and writes
@@ -353,6 +400,14 @@ func (r *Recorder) baseManifest(completion Completion, meta Meta) *Manifest {
 	r.mu.Lock()
 	m.Definitions = append([]Definition{}, r.definitions...)
 	r.mu.Unlock()
+	if e := meta.Environment; e != nil {
+		m.Environment = &ManifestEnvironment{ID: e.ID, Nodes: append([]ManifestNode{}, e.Nodes...), CleanupMode: e.CleanupMode}
+		for _, d := range m.Definitions {
+			if d.Kind == "environment" && d.ID == e.ID {
+				m.Environment.Path, m.Environment.SHA256, m.Environment.Git = d.Path, d.SHA256, d.Git
+			}
+		}
+	}
 	return m
 }
 

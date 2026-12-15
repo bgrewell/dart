@@ -41,7 +41,7 @@ func TestResolve(t *testing.T) {
 		{name: "non-strings pass through", in: 5, want: 5},
 		{name: "unterminated", in: "{{input.name", err: "unterminated {{"},
 		{name: "an unknown input", in: "{{input.nope}}", err: "input.nope is not set"},
-		{name: "an unset env value", in: "{{env.other}}", err: "env.other is not set (pass --env-value other=... or, from PR 8, an environment file)"},
+		{name: "an unset env value", in: "{{env.other}}", err: "env.other is not set (pass --env-value other=... or give it in the environment's values)"},
 		{name: "an unset secret names both places", in: "{{secret.other}}", err: "secret.other is not set: it is not in the secrets file secrets.yaml, and DART_SECRET_OTHER is not set"},
 		{name: "an unset os variable", in: "{{os.NOPE}}", err: "os.NOPE is not set"},
 		{name: "a step that has not run", in: "{{steps.later.outputs.x}}", err: "step later has not produced outputs"},

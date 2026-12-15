@@ -5,6 +5,7 @@
 package environment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -81,6 +82,7 @@ type Lifecycle struct {
 	cleanup      CleanupMode
 	report       Reporter
 	onSetupError SetupErrorHandler
+	ctx          context.Context
 
 	origin map[string]origin
 	// attempted are the nodes whose setup was attempted, in order. A node
@@ -93,6 +95,8 @@ type Lifecycle struct {
 	setUp []ifaces.PlatformManager
 	// checkpointTaken is set once a checkpoint step has run.
 	checkpointTaken bool
+	// kept is what the last cleanup left in place.
+	kept []string
 }
 
 // Option configures a Lifecycle.
@@ -121,6 +125,13 @@ func WithSetupErrorHandler(h SetupErrorHandler) Option {
 	return func(l *Lifecycle) { l.onSetupError = h }
 }
 
+// WithContext stops setup between platforms and nodes once ctx is done;
+// the platform or node being set up finishes first. Without it, setup
+// runs to the end.
+func WithContext(ctx context.Context) Option {
+	return func(l *Lifecycle) { l.ctx = ctx }
+}
+
 // New returns the lifecycle of nodes, set up in order, and platforms.
 func New(nodes map[string]ifaces.Node, order []string, platforms []ifaces.PlatformManager, opts ...Option) *Lifecycle {
 	l := &Lifecycle{
@@ -128,6 +139,7 @@ func New(nodes map[string]ifaces.Node, order []string, platforms []ifaces.Platfo
 		order:     order,
 		platforms: platforms,
 		report:    quiet{},
+		ctx:       context.Background(),
 		origin:    make(map[string]origin, len(nodes)),
 	}
 	for _, opt := range opts {
@@ -224,6 +236,9 @@ func (l *Lifecycle) SetupPlatforms() error {
 		if !platform.Configured() {
 			continue
 		}
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
 		stage := fmt.Sprintf("setting up %s environment", platform.Name())
 		for {
 			t := l.report.StartTask(stage, "", "running")
@@ -283,6 +298,9 @@ func (l *Lifecycle) CheckResume() error {
 // the setup error handler; the error is returned when it says stop.
 func (l *Lifecycle) SetupNodes() error {
 	for _, name := range l.order {
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
 		if err := l.SetupNode(name); err != nil {
 			return err
 		}
@@ -421,6 +439,7 @@ func (l *Lifecycle) Cleanup(nodes []string, platforms []ifaces.PlatformManager, 
 // resources under --cleanup created.
 func (l *Lifecycle) reportKept(nodes []string, platforms []ifaces.PlatformManager, mode CleanupMode) {
 	kept := l.Kept(nodes, platforms, mode)
+	l.kept = kept
 	if len(kept) == 0 {
 		return
 	}
@@ -460,6 +479,9 @@ func (l *Lifecycle) Kept(nodes []string, platforms []ifaces.PlatformManager, mod
 	}
 	return kept
 }
+
+// LastKept is what the last Cleanup left in place, as Kept lists it.
+func (l *Lifecycle) LastKept() []string { return l.kept }
 
 // TeardownNodes tears every node down in order, whatever the cleanup mode,
 // as --teardown-only does. Each failure goes to fail and the rest still

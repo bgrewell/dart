@@ -90,7 +90,7 @@ func TestCLIExec(t *testing.T) {
 		},
 		{
 			name: "an unknown target", node: &fakeNode{},
-			params: engine.Params{"command": "x", "target": "web"}, err: "node web is not defined; environment files arrive in Phase 1 PR 8",
+			params: engine.Params{"command": "x", "target": "web"}, err: "node web is not defined: the run has no environment; pass --env with one that defines it",
 		},
 		{
 			name: "a node error", node: &fakeNode{err: errors.New("ssh down")},
@@ -141,7 +141,7 @@ func TestCLIExecPreflightChecksTheTarget(t *testing.T) {
 	}{
 		{name: "the default target", params: engine.Params{"command": "x"}},
 		{name: "local", params: engine.Params{"command": "x", "target": "local"}},
-		{name: "an undefined target", params: engine.Params{"command": "x", "target": "control-plane"}, want: "node control-plane is not defined; environment files arrive in Phase 1 PR 8"},
+		{name: "an undefined target", params: engine.Params{"command": "x", "target": "control-plane"}, want: "node control-plane is not defined: the run has no environment; pass --env with one that defines it"},
 		{name: "a target that waits for a step", params: engine.Params{"command": "x"}, pending: map[string]bool{"target": true}},
 	}
 	for _, tt := range tests {

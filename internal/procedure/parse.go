@@ -33,6 +33,7 @@ var reservedOutcomes = []string{"unclassified", "incomplete", "blocked"}
 var (
 	procedureKeys = []string{"version", "kind", "id", "title", "description", "tags", "inputs", "requires", "covers", "defaults", "outcomes", "steps"}
 	suiteKeys     = []string{"version", "kind", "id", "title", "description", "tags", "cases"}
+	envKeys       = []string{"version", "kind", "id", "title", "description", "nodes", "docker", "lxd", "values"}
 	inputKeys     = []string{"type", "description", "default", "example", "required", "enum"}
 	stepKeys      = []string{"id", "title", "description", "action", "manual", "script", "assert", "decide", "outputs", "capture", "documentation"}
 	decideKeys    = []string{"outcomes", "timeout"}
@@ -67,6 +68,8 @@ func Parse(path string, data []byte) (*Document, Issues) {
 		doc.Procedure = p.procedure(root)
 	case KindSuite:
 		doc.Suite = p.suite(root)
+	case KindEnvironment:
+		doc.Environment = p.environment(root, data)
 	}
 	return doc, issues
 }
@@ -211,12 +214,9 @@ func (p *parser) header(root *yaml.Node) (Kind, bool) {
 	}
 	kind := Kind(kindStr)
 	switch kind {
-	case KindProcedure, KindSuite:
-	case KindEnvironment:
-		p.errorf(posOf(kindNode), "kind environment is not supported yet (Phase 1 PR 8)")
-		return "", false
+	case KindProcedure, KindSuite, KindEnvironment:
 	default:
-		p.errorf(posOf(kindNode), "unknown kind %q: use procedure or suite", kindStr)
+		p.errorf(posOf(kindNode), "unknown kind %q: use procedure, suite or environment", kindStr)
 		return "", false
 	}
 	switch {
@@ -296,6 +296,45 @@ func (p *parser) suite(root *yaml.Node) *Suite {
 		}
 	}
 	return s
+}
+
+// environment reads an environment's own keys, leaving the legacy blocks
+// as they are.
+func (p *parser) environment(root *yaml.Node, data []byte) *Environment {
+	f := p.mappingExt(root, "the environment", envKeys, true)
+	e := &Environment{Pos: posOf(root), root: root, Data: data, Blocks: map[string]*yaml.Node{}}
+	e.ID, e.IDPos = p.requiredID(f, root, "id", "the environment")
+	e.Title = p.optStr(f, "title")
+	e.Description = p.optStr(f, "description")
+	for _, k := range EnvironmentBlocks {
+		if n := f.val[k]; n != nil {
+			e.Blocks[k] = n
+		}
+	}
+	if n := f.val["values"]; n != nil {
+		n = resolve(n)
+		if n.Kind != yaml.MappingNode {
+			p.errorf(posOf(n), "values must be a mapping of names to values, not %s", describeNode(n))
+			return e
+		}
+		p.checkDuplicates(n, "values")
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], resolve(n.Content[i+1])
+			switch {
+			case !namePattern.MatchString(k.Value):
+				p.errorf(posOf(k), "value name %q must start with a letter or _ and hold only letters, digits, _ and -", k.Value)
+				continue
+			case k.Value == ReservedEnvValue:
+				p.errorf(posOf(k), "value name %q is reserved for node facts, env.nodes.<node>.<fact>", k.Value)
+				continue
+			case v.Kind != yaml.ScalarNode || v.Tag == "!!null":
+				p.errorf(posOf(v), "value %q must be a string, number or boolean, not %s", k.Value, describeNode(v))
+				continue
+			}
+			e.Values = append(e.Values, &EnvValue{Name: k.Value, Value: v.Value, Pos: posOf(k), node: v})
+		}
+	}
+	return e
 }
 
 func (p *parser) suiteCase(n *yaml.Node) *Case {

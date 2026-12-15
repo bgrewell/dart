@@ -54,6 +54,9 @@ type RunResult struct {
 	// Decision says how the run reached its outcome, or why it reached
 	// none.
 	Decision *RunDecision `json:"decision,omitempty"`
+	// Environment is how the run's environment was set up and cleaned up;
+	// nil when the run has none.
+	Environment *EnvironmentResult `json:"environment,omitempty"`
 	// RunDir is the run record's directory, when the run keeps one.
 	RunDir string `json:"run_dir,omitempty"`
 	// Interrupted is set when the run stopped on an internal error rather

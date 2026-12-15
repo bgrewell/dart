@@ -17,6 +17,7 @@ import (
 	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/engine/actions"
+	"github.com/bgrewell/dart/internal/environment"
 	"github.com/bgrewell/dart/internal/exitcode"
 	"github.com/bgrewell/dart/internal/manual"
 	"github.com/bgrewell/dart/internal/procedure"
@@ -33,7 +34,14 @@ first, and nothing runs if it is invalid.
 
 Flags:
   --input name=value       a procedure input (repeatable)
-  --env-value name=value   a value for {{env.name}} (repeatable)
+  --env file|id            the environment to run against: its nodes are the
+                           targets, set up before the first step and cleaned
+                           up after the last (an id is looked up under --path)
+  --cleanup created|none|all
+                           what the environment's cleanup removes (default
+                           created: what this run created)
+  --env-value name=value   a value for {{env.name}}, over the environment's
+                           (repeatable)
   --secrets file           a YAML file of secrets for {{secret.name}}; a
                            secret not in it is read from DART_SECRET_<NAME>
   --path dir               where to find a procedure given by id (default .)
@@ -77,6 +85,9 @@ type runEnv struct {
 	user func() string
 	// stepHook, when set, sees each step's result as it ends; for tests.
 	stepHook func(*engine.StepResult)
+	// buildEnv constructs an environment's nodes and platforms; nil means
+	// environment.Build. For tests.
+	buildEnv environment.Builder
 }
 
 // runRun implements dart run.
@@ -115,15 +126,16 @@ func (kv *keyValues) Set(s string) error {
 }
 
 type runFlags struct {
-	inputs, env   keyValues
-	expectOutcome string
-	secrets       string
-	artifactsDir  string
-	path          string
-	format        string
-	color         string
-	verbose       bool
-	target        string
+	inputs, env     keyValues
+	expectOutcome   string
+	secrets         string
+	artifactsDir    string
+	path            string
+	format          string
+	color           string
+	verbose         bool
+	target          string
+	envRef, cleanup string
 	// The manual step flags
 	nonInteractive bool
 	operator       string
@@ -137,6 +149,8 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.SetOutput(io.Discard)
 	fs.Var(&f.inputs, "input", "")
 	fs.Var(&f.env, "env-value", "")
+	fs.StringVar(&f.envRef, "env", "", "")
+	fs.StringVar(&f.cleanup, "cleanup", "", "")
 	fs.StringVar(&f.secrets, "secrets", "", "")
 	fs.StringVar(&f.expectOutcome, "expect-outcome", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
@@ -199,7 +213,15 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err != nil {
 		return usageErr("%v", err)
 	}
-	reg, err := newRegistry(actions.Options{Nodes: env.nodes, Confirmer: confirmer})
+	pe, envIssues, err := environmentFlags(f.envRef, f.cleanup, f.path, env)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	if envIssues.HasErrors() {
+		reportDefinitionErrors(envIssues, f.format, stdout)
+		return exitcode.Usage
+	}
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -210,8 +232,11 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if doc.Suite != nil {
 		return usageErr("%s is a suite: run it with dart test", f.target)
 	}
+	if doc.Environment != nil {
+		return usageErr("%s is an environment: run a procedure against it with --env", f.target)
+	}
 	plan, compileIssues := engine.Compile(doc, reg)
-	issues = issues.Merge(compileIssues)
+	issues = issues.Merge(envIssues).Merge(compileIssues)
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)
 		return exitcode.Usage
@@ -231,7 +256,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	prep := prepareRun(runRequest{
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
-		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr,
+		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe,
 	})
 	switch {
 	case prep.dirErr != nil:
@@ -252,6 +277,13 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if f.format == "text" {
 		out = newRunPrinter(stdout, useColor(f.color, env.isTTY), f.verbose)
 		out.header(doc.Procedure)
+	}
+	if out != nil {
+		prep.setup.onEvent = func(ev engine.Event) {
+			if ev.Type == engine.EventEnvironmentSetupFinished || ev.Type == engine.EventEnvironmentCleanupFinished {
+				out.environment(ev)
+			}
+		}
 	}
 	result, recordErr := executeRun(ctx, prep.setup, func(sr *engine.StepResult) {
 		if out != nil {
@@ -274,6 +306,12 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		_, _ = fmt.Fprintf(stderr, "dart run: %s; the run record is in %s\n", result.Error, result.RunDir)
 	}
 	code := runExitCode(result, expected)
+	if msg := cleanupFailure(result); msg != "" {
+		_, _ = fmt.Fprintf(stderr, "dart run: %s\n", msg)
+		if code == exitcode.Passed {
+			code = exitcode.Infrastructure
+		}
+	}
 	if recordErr != nil {
 		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", recordErr)
 		if code == exitcode.Passed {
@@ -350,6 +388,11 @@ type runRequest struct {
 	dir      string
 	redactor *engine.Redactor
 	warn     io.Writer
+	// environment is the run's environment; nil when it has none
+	environment *procEnvironment
+	// sharedEnv is set when a suite sets the environment up and cleans it
+	// up, around every case
+	sharedEnv bool
 }
 
 // preparedRun is a run ready to start, or why it cannot.
@@ -380,18 +423,28 @@ func prepareRun(req runRequest) preparedRun {
 		return preparedRun{dirErr: err}
 	}
 	inputs, inputErr := engine.BindInputs(proc, req.inputs, req.redactor)
-	resolver := &engine.Resolver{Inputs: inputs, Env: req.env, Secrets: req.secrets, LookupOS: req.lookupOS, Redactor: req.redactor}
+	resolver := &engine.Resolver{Inputs: inputs, Secrets: req.secrets, LookupOS: req.lookupOS, Redactor: req.redactor}
+	envValues, envErr := req.environment.envValues(req.env, resolver)
+	resolver.Env = envValues
+	if req.environment != nil {
+		resolver.Nodes = req.environment.env
+	}
 	meta := runrecord.Meta{
-		Build:     buildMeta(version, rev, date, debug.ReadBuildInfo),
-		EnvValues: req.env,
+		Build:       buildMeta(version, rev, date, debug.ReadBuildInfo),
+		EnvValues:   envValues,
+		Environment: req.environment.meta(),
+	}
+	contributors := req.contributors
+	if req.environment != nil {
+		contributors = append(append([]*procedure.Document{}, contributors...), req.environment.doc)
 	}
 	for _, in := range proc.Inputs {
 		if in.Type == procedure.TypeSecret {
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	setup := &runSetup{doc: req.doc, contributors: req.contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID}
-	if err := errors.Join(inputErr, req.secretsErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
+	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv}
+	if err := errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
 		msg := req.redactor.String(err.Error())
 		result, recordErr := recordRefused(setup, msg)
 		return preparedRun{setup: setup, refusal: msg, result: result, recordErr: recordErr}
@@ -441,6 +494,13 @@ type runSetup struct {
 	rec          *runrecord.Recorder
 	meta         runrecord.Meta
 	runID        string
+	// environment is set up before the first step and cleaned up after
+	// the last, unless shared, when the suite does both; nil when the run
+	// has no environment
+	environment *procEnvironment
+	shared      bool
+	// onEvent, when set, sees each event after it is recorded
+	onEvent func(engine.Event)
 }
 
 // executeRun runs the plan and finishes its record, whatever happens: a
@@ -454,6 +514,9 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	var seen []*engine.StepResult
 	errs := []error{}
 	finish := func(r *engine.RunResult, completion runrecord.Completion) {
+		if !s.shared {
+			errs = append(errs, s.environment.write(rec))
+		}
 		s.meta.Inputs = r.Inputs
 		s.meta.Secrets = s.resolver.SecretNames()
 		errs = append(errs, rec.Finish(r, completion, s.meta))
@@ -491,13 +554,21 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),
 		engine.WithLogs(rec.StepLogs),
-		engine.OnEvent(rec.Event),
+		engine.OnEvent(func(ev engine.Event) {
+			rec.Event(ev)
+			if s.onEvent != nil {
+				s.onEvent(ev)
+			}
+		}),
 		engine.OnStepFinished(func(sr *engine.StepResult) {
 			seen = append(seen, sr)
 			if onStep != nil {
 				onStep(sr)
 			}
 		}),
+	}
+	if s.environment != nil && !s.shared {
+		opts = append(opts, engine.WithEnvironment(s.environment.env))
 	}
 	result = engine.NewExecutor(s.resolver, s.redactor, opts...).Run(ctx, s.plan)
 	completion := runrecord.Completed

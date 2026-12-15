@@ -1,0 +1,30 @@
+# An Ubuntu container on LXD, in a project of its own. The nodes, docker
+# and lxd blocks are the ones a legacy suite uses, unchanged.
+#
+#   dart run examples/procedures/environment-reach.yaml --env examples/environments/lxd.yaml
+#
+# The container is created before the first step and deleted after the
+# last, however the run ends; --cleanup none keeps it.
+#
+# Prerequisites: LXD installed and running on this host.
+version: 1
+kind: environment
+
+id: lxd
+title: An Ubuntu container on LXD
+
+lxd:
+  project:
+    name: dart-procedures
+    description: DART procedure environment example
+
+nodes:
+  - name: app
+    type: lxd
+    options:
+      # ubuntu:noble, not ubuntu:24.04: LXD 6.10.1 cannot resolve the
+      # 24.04 alias in a project of its own
+      image: ubuntu:noble
+
+values:
+  marker: /root/dart-environment-marker

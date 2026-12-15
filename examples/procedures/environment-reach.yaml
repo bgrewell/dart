@@ -1,0 +1,42 @@
+# Runs against an environment's node: commands and a script on the app
+# node, and a command on this machine that reaches the node at its
+# address, from the node's facts.
+#
+#   dart run examples/procedures/environment-reach.yaml --env examples/environments/lxd.yaml
+version: 1
+kind: procedure
+
+id: examples.environment-reach
+title: Reach an environment's node
+
+steps:
+  - id: write-marker
+    title: Write a marker on the app node
+    action:
+      type: cli.exec
+      target: app
+      command: hostname > {{env.marker}} && cat {{env.marker}}
+
+  - id: os
+    title: Read the app node's OS with a script
+    script:
+      run: scripts/os-release.sh
+      target: app
+      idempotent: true
+      mutates: false
+      destructive: false
+    assert:
+      - type: output.equals
+        path: $.id
+        value: ubuntu
+    outputs:
+      codename: $.codename
+
+  - id: reach
+    title: Reach the app node from this machine
+    action:
+      type: cli.exec
+      command: ping -c 1 -W 5 {{env.nodes.app.ipv4}}
+    assert:
+      - type: cli.contains
+        value: "1 received"

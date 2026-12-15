@@ -58,10 +58,11 @@ type Ref struct {
 
 // Document is one parsed definition file.
 type Document struct {
-	Path      string
-	Kind      Kind
-	Procedure *Procedure
-	Suite     *Suite
+	Path        string
+	Kind        Kind
+	Procedure   *Procedure
+	Suite       *Suite
+	Environment *Environment
 }
 
 // ID returns the ID of the procedure or suite the document defines.
@@ -71,6 +72,8 @@ func (d *Document) ID() string {
 		return d.Procedure.ID
 	case d.Suite != nil:
 		return d.Suite.ID
+	case d.Environment != nil:
+		return d.Environment.ID
 	}
 	return ""
 }
@@ -82,6 +85,8 @@ func (d *Document) idPos() Position {
 		return d.Procedure.IDPos
 	case d.Suite != nil:
 		return d.Suite.IDPos
+	case d.Environment != nil:
+		return d.Environment.IDPos
 	}
 	return Position{}
 }
@@ -426,3 +431,39 @@ type CaseInput struct {
 type Expect struct {
 	Outcome Ref
 }
+
+// Environment is what procedures run against: the nodes, and the Docker
+// and LXD platforms they need, in the legacy suite format, and values for
+// {{env.name}}. This package reads its own keys; the nodes, docker and
+// lxd blocks are left as they are for the legacy configuration reader,
+// which an EnvironmentChecker applies.
+type Environment struct {
+	ID          string
+	IDPos       Position
+	Title       string
+	Description string
+	// Values are in declaration order. A value may refer to os and secret.
+	Values []*EnvValue
+	// Blocks are the nodes, docker and lxd blocks given, by key.
+	Blocks map[string]*yaml.Node
+	// Data is the file as read.
+	Data []byte
+	Pos  Position
+	root *yaml.Node
+}
+
+// EnvValue is one value of an environment.
+type EnvValue struct {
+	Name  string
+	Value string
+	Pos   Position
+	node  *yaml.Node
+}
+
+// EnvironmentBlocks are the keys of an environment that hold legacy
+// configuration blocks.
+var EnvironmentBlocks = []string{"nodes", "docker", "lxd"}
+
+// ReservedEnvValue is the env name that holds node facts,
+// env.nodes.<node>.<fact>, which no value can take.
+const ReservedEnvValue = "nodes"

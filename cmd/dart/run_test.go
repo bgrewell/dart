@@ -322,7 +322,7 @@ steps:
 		args   []string
 		stderr []string
 	}{
-		{name: "a static target", args: []string{static}, stderr: []string{`step "two": node control-plane is not defined; environment files arrive in Phase 1 PR 8`}},
+		{name: "a static target", args: []string{static}, stderr: []string{`step "two": node control-plane is not defined: the run has no environment; pass --env with one that defines it`}},
 		{name: "a target from an input, in one report with the other problems", args: []string{templated, "--input", "node=db"},
 			stderr: []string{"input who is required", "env.missing is not set", `step "two": node db is not defined`}},
 	}

@@ -14,8 +14,13 @@ import (
 
 // Options are what the actions need from the run.
 type Options struct {
-	// Nodes are the nodes cli.exec can target, by name.
+	// Nodes are the nodes cli.exec and script.run can target, by name. A
+	// name whose node is nil is one the environment defines but has not
+	// set up yet: pre-flight accepts it, and a step fails on it.
 	Nodes map[string]ifaces.Node
+	// Environment is the ID of the environment the nodes come from, for
+	// messages; empty when the run has none.
+	Environment string
 	// Transport, when set, carries http.request's requests, for tests.
 	Transport http.RoundTripper
 	// KillGrace is how long a timed-out command has between SIGTERM and
@@ -44,7 +49,8 @@ func Register(reg *engine.Registry, opts Options) error {
 	if sleep == nil {
 		sleep = sleepContext
 	}
-	for _, a := range []engine.Action{cliExec(opts.Nodes, k), httpRequest(opts.Transport), scriptRun(opts.Nodes, k, sleep), manualConfirm(opts.Confirmer, now)} {
+	t := targets{nodes: opts.Nodes, env: opts.Environment}
+	for _, a := range []engine.Action{cliExec(t, k), httpRequest(opts.Transport), scriptRun(t, k, sleep), manualConfirm(opts.Confirmer, now)} {
 		if err := reg.AddAction(a); err != nil {
 			return err
 		}

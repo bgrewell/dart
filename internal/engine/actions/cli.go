@@ -20,7 +20,7 @@ const LocalTarget = "local"
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func cliExec(nodes map[string]ifaces.Node, k killer) engine.Action {
+func cliExec(nodes targets, k killer) engine.Action {
 	return engine.Action{
 		Name:        "cli.exec",
 		Description: "Run a shell command on a node and observe its exit code and output. Its JSON document is stdout, when stdout is JSON.",
@@ -54,8 +54,8 @@ func cliExec(nodes map[string]ifaces.Node, k killer) engine.Action {
 			if err != nil {
 				return []error{err}
 			}
-			if _, ok := nodes[target]; !ok {
-				return []error{undefinedNode(target)}
+			if err := nodes.defined(target); err != nil {
+				return []error{err}
 			}
 			return nil
 		},
@@ -65,9 +65,39 @@ func cliExec(nodes map[string]ifaces.Node, k killer) engine.Action {
 	}
 }
 
-// undefinedNode is the error for a target with no node.
-func undefinedNode(target string) error {
-	return fmt.Errorf("node %s is not defined; environment files arrive in Phase 1 PR 8", target)
+// targets are the nodes a run's steps can target.
+type targets struct {
+	nodes map[string]ifaces.Node
+	// env is the environment's ID; empty when the run has none.
+	env string
+}
+
+// defined returns an error when the run has no node called name.
+func (t targets) defined(name string) error {
+	if _, ok := t.nodes[name]; ok {
+		return nil
+	}
+	if t.env == "" {
+		return fmt.Errorf("node %s is not defined: the run has no environment; pass --env with one that defines it", name)
+	}
+	names := make([]string, 0, len(t.nodes))
+	for n := range t.nodes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return fmt.Errorf("node %s is not defined in environment %s (its nodes are %s)", name, t.env, strings.Join(names, ", "))
+}
+
+// node returns the node called name, which must be defined and set up.
+func (t targets) node(name string) (ifaces.Node, error) {
+	if err := t.defined(name); err != nil {
+		return nil, err
+	}
+	n := t.nodes[name]
+	if n == nil {
+		return nil, fmt.Errorf("node %s is not set up", name)
+	}
+	return n, nil
 }
 
 // exitCodeZero is the implicit assertion of a step that makes no
@@ -100,7 +130,7 @@ func cliExcerpt(c *engine.CLIRecord) string {
 // so nothing reaches the run record unredacted, even when the run stops
 // partway; on other targets it is made by the command itself, as in
 // legacy execute steps.
-func runCommand(ctx context.Context, nodes map[string]ifaces.Node, k killer, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
+func runCommand(ctx context.Context, nodes targets, k killer, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
 	command, err := p.String("command", "")
 	if err != nil {
 		return nil, err
@@ -121,9 +151,9 @@ func runCommand(ctx context.Context, nodes map[string]ifaces.Node, k killer, ste
 	if err != nil {
 		return nil, err
 	}
-	node, ok := nodes[target]
-	if !ok {
-		return nil, undefinedNode(target)
+	node, err := nodes.node(target)
+	if err != nil {
+		return nil, err
 	}
 	files, err := openFiles(step, node, target, target == LocalTarget)
 	if err != nil {

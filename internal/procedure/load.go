@@ -35,6 +35,25 @@ func (s *Set) Suite(id string) *Suite {
 	return nil
 }
 
+// Environment returns the loaded environment with the given ID, or nil.
+func (s *Set) Environment(id string) *Environment {
+	if d := s.byID[id]; d != nil {
+		return d.Environment
+	}
+	return nil
+}
+
+// Environments returns how many environments the set holds.
+func (s *Set) Environments() int {
+	n := 0
+	for _, d := range s.Documents {
+		if d.Kind == KindEnvironment {
+			n++
+		}
+	}
+	return n
+}
+
 // Count returns how many procedures and suites the set holds.
 func (s *Set) Count() (procedures, suites int) {
 	for _, d := range s.Documents {

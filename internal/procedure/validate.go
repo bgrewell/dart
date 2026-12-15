@@ -40,6 +40,19 @@ type Option func(*options)
 
 type options struct {
 	catalog TypeCatalog
+	envs    EnvironmentChecker
+}
+
+// EnvironmentChecker checks the legacy blocks of an environment: its
+// nodes, docker and lxd configuration.
+type EnvironmentChecker interface {
+	CheckEnvironment(path string, env *Environment) Issues
+}
+
+// WithEnvironmentChecker checks environments' nodes, docker and lxd
+// blocks with c. Without one, only their shape is checked.
+func WithEnvironmentChecker(c EnvironmentChecker) Option {
+	return func(o *options) { o.envs = c }
 }
 
 // WithCatalog checks action and assertion types against c. Without a
@@ -64,6 +77,11 @@ func Validate(set *Set, opts ...Option) Issues {
 			v.validate()
 		case d.Suite != nil:
 			validateSuite(r, d.Suite, set)
+		case d.Environment != nil:
+			validateEnvironment(r, d.Environment)
+			if o.envs != nil {
+				issues = append(issues, o.envs.CheckEnvironment(d.Path, d.Environment)...)
+			}
 		}
 	}
 	validateRequires(set, &issues)
