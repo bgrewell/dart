@@ -2,6 +2,7 @@ package eval
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/bgrewell/dart/internal/execution"
 )
@@ -42,6 +43,16 @@ var registry = map[string]Factory{
 	"le":              newNumeric("le"),
 	"max_duration":    newMaxDuration,
 	"json_path":       newJSONPath,
+}
+
+// Names returns the registered evaluation names, sorted.
+func Names() []string {
+	names := make([]string, 0, len(registry))
+	for name := range registry {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // New constructs the evaluator registered under name.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/exitcode"
 	"github.com/bgrewell/dart/internal/procedure"
 )
@@ -70,7 +71,11 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		return usageError(stderr, "no paths given")
 	}
 
-	set, issues := procedure.Check(paths)
+	reg, err := newRegistry(actions.Options{})
+	if err != nil {
+		return usageError(stderr, err.Error())
+	}
+	set, issues := procedure.Check(paths, procedure.WithCatalog(reg))
 	procs, suites := set.Count()
 	errs, warns := issues.Count(procedure.SeverityError), issues.Count(procedure.SeverityWarning)
 	code := exitcode.Passed

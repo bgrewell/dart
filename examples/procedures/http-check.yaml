@@ -1,0 +1,42 @@
+# A procedure that checks an HTTP API. The API's address comes from the
+# environment and the token from a secret, so neither is written here.
+#
+#   DART_SECRET_API_TOKEN=... dart run examples/procedures/http-check.yaml \
+#     --env-value api_url=http://localhost:8080 --input name=campus
+version: 1
+kind: procedure
+
+id: examples.http-check
+title: Check that a deployment is listed
+description: Asks the API for its deployments and checks that one is there.
+
+inputs:
+  name:
+    type: string
+    description: The deployment that must be listed
+    example: campus
+
+steps:
+  - id: health
+    title: Check the API is up
+    action:
+      type: http.request
+      url: "{{env.api_url}}/health"
+    assert:
+      - type: http.status
+        value: 200
+
+  - id: list
+    title: List the deployments
+    action:
+      type: http.request
+      method: GET
+      url: "{{env.api_url}}/deployments"
+      headers:
+        Authorization: "Bearer {{secret.api_token}}"
+    assert:
+      - type: http.status
+        value: [200, 203]
+      - type: json.contains
+        path: "$[*].name"
+        value: "{{input.name}}"

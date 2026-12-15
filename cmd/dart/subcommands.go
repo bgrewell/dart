@@ -12,6 +12,8 @@ func lookupSubcommand(name string) (subcommand, bool) {
 	switch name {
 	case "validate":
 		return runValidate, true
+	case "run":
+		return runRun, true
 	}
 	return nil, false
 }

@@ -56,7 +56,7 @@ var invalidCases = []invalidCase{
 	{"suite-unknown-outcome", 9, `expects outcome "account-disabled", which procedure "auth.login" does not define`, false},
 	{"two-defaults.yaml", 7, `outcome "fine" is a second default`, false},
 	{"two-kinds-step.yaml", 9, `step "both" has both action and script`, true},
-	{"unterminated-reference.yaml", 10, `unterminated {{: a reference ends with }} (write \{{ for a literal {{) in step "run"`, false},
+	{"unterminated-reference.yaml", 10, `in step "run": unterminated {{: a reference ends with }} (write \{{ for a literal {{)`, false},
 	{"kind-typo-in-directory", 2, `unknown kind "proceedure"`, true},
 	{"kind-missing-in-directory", 1, `missing kind`, true},
 	{"version-missing-in-directory", 2, `missing version`, true},

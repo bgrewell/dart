@@ -39,3 +39,6 @@ jobs:
 
       - name: Check example suites
         run: scripts/check-examples.sh bin/dart
+
+      - name: Validate example procedures
+        run: bin/dart validate examples/procedures

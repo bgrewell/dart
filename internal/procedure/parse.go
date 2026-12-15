@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/theory/jsonpath"
 	"gopkg.in/yaml.v3"
 )
 
@@ -744,6 +745,8 @@ func (p *parser) outputs(n *yaml.Node, what string) []Output {
 		}
 		if !strings.HasPrefix(path, "$") {
 			p.errorf(posOf(v), "output %q of %s must be a JSONPath expression starting with $, such as $.ready_at", k.Value, what)
+		} else if _, err := jsonpath.Parse(path); err != nil {
+			p.errorf(posOf(v), "output %q of %s is not a valid JSONPath expression: %v", k.Value, what, err)
 		}
 		out = append(out, Output{Name: k.Value, Path: path, Pos: posOf(k)})
 	}
