@@ -231,11 +231,10 @@ func (p *runPrinter) caseLine(c *engine.CaseResult) {
 	default:
 		mark, col = "!", p.fail
 	}
-	outcome := c.Outcome
-	if outcome == "" {
-		outcome = "no outcome"
+	detail := "no outcome"
+	if c.Outcome != "" {
+		detail = "outcome " + c.Outcome
 	}
-	detail := fmt.Sprintf("outcome %s", outcome)
 	if c.Outcome != c.ExpectedOutcome {
 		detail += fmt.Sprintf(" (expected %s)", c.ExpectedOutcome)
 	}

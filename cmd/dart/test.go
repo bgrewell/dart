@@ -428,6 +428,9 @@ func (st *suiteRun) runCase(ctx context.Context, sc *suiteCase, cr *engine.CaseR
 		st.secretNames[n] = true
 	}
 	cr.Status, cr.Outcome, cr.Error = result.Status, result.Outcome, result.Error
+	if cr.Error == "" && cr.Status == engine.RunError {
+		cr.Error = firstStepError(result)
+	}
 	cr.RunID, cr.RunDir = result.RunID, result.RunDir
 	cr.Verdict = engine.VerdictFail
 	if cr.Passed() {
@@ -633,4 +636,19 @@ func suiteExitCode(res *engine.SuiteResult) int {
 		return exitcode.Failed
 	}
 	return exitcode.Passed
+}
+
+// firstStepError returns the first line of the first step error in a run,
+// prefixed with the step's ID, so a suite can say why an errored case
+// errored without the reader opening its run record. It returns "" when no
+// step carries an error.
+func firstStepError(r *engine.RunResult) string {
+	for _, s := range r.Steps {
+		if s.Error == "" {
+			continue
+		}
+		line, _, _ := strings.Cut(s.Error, "\n")
+		return fmt.Sprintf("step %q: %s", s.ID, line)
+	}
+	return ""
 }

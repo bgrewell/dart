@@ -99,11 +99,18 @@ func TestTestOutcomesSuite(t *testing.T) {
 	assert.Equal(t, "quota-exceeded", res.Cases[2].Outcome)
 	require.Len(t, m.Cases, 3)
 	assert.Equal(t, "cases/over-limit", m.Cases[1].RunDir)
+	// Definition paths are repo-relative inside a git checkout and relative
+	// to the working directory otherwise (a release tarball, a module
+	// download), so only their base names are stable.
 	var paths []string
 	for _, f := range m.Files {
+		if strings.HasPrefix(f.Path, "definitions/") {
+			paths = append(paths, "definitions/.../"+filepath.Base(f.Path))
+			continue
+		}
 		paths = append(paths, f.Path)
 	}
-	assert.ElementsMatch(t, []string{"definitions/cmd/dart/testdata/outcomes-suite.yaml", "definitions/examples/procedures/outcomes.yaml", "events.jsonl", "junit.xml", "results.json"}, paths)
+	assert.ElementsMatch(t, []string{"definitions/.../outcomes-suite.yaml", "definitions/.../outcomes.yaml", "events.jsonl", "junit.xml", "results.json"}, paths)
 	var types []string
 	for _, e := range events {
 		types = append(types, e["type"].(string))
@@ -184,8 +191,18 @@ func TestTestExitCodes(t *testing.T) {
 
 	run := filepath.Join(t.TempDir(), "suite")
 	_, stdout, _ := testCLI(t, context.Background(), runTestEnv(nil), filepath.Join(dir, "suite.yaml"), "--path", dir, "--color", "never", "--case", "refused", "--artifacts-dir", run)
-	assert.Contains(t, stdout, "! refused  p.needs  outcome no outcome (expected success)  refused")
+	assert.Contains(t, stdout, "! refused  p.needs  no outcome (expected success)  refused")
 	assert.Contains(t, stdout, "env.region is not set")
+
+	// An errored case says why on the suite's own output and in its result,
+	// not only in its run record.
+	errRun := filepath.Join(t.TempDir(), "suite")
+	_, errOut, _ := testCLI(t, context.Background(), runTestEnv(nil), filepath.Join(dir, "suite.yaml"), "--path", dir, "--color", "never", "--case", "err", "--artifacts-dir", errRun)
+	assert.Contains(t, errOut, `step "a": `)
+	_, errRes, _ := checkSuiteRecord(t, errRun)
+	require.Len(t, errRes.Cases, 1)
+	assert.Contains(t, errRes.Cases[0].Error, `step "a": `)
+
 	_, res, _ := checkSuiteRecord(t, run)
 	require.Len(t, res.Cases, 1)
 	assert.True(t, res.Cases[0].Refused)
