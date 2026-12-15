@@ -1,0 +1,118 @@
+# Signs in to the fixture app through its sign-in page, in a browser.
+# Wrong credentials end the run with invalid-credentials, and the disabled
+# user's with account-disabled: both decided on the sign-in step, and both
+# then check, in the same browser, that the deployments page still sends
+# it to the sign-in page.
+version: 1
+kind: procedure
+
+id: fixture.session.authenticated
+title: Sign in through the browser
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.wait-ready]
+description: >
+  Opens the sign-in page, enters a username and password, and signs in.
+  Signed in, the deployments page shows the user's name. Refused, the
+  sign-in page says why, and the deployments page stays out of reach.
+
+inputs:
+  username: { type: string, description: The user to sign in as, default: admin }
+  password: { type: secret, description: The user's password }
+
+sessions:
+  ui:
+    type: browser
+    base_url: "http://{{env.nodes.app.ipv4}}:{{env.port}}"
+    # The same picture every run: size, density, colors and no motion
+    viewport: { width: 1280, height: 800 }
+    device_scale_factor: 1
+    color_scheme: light
+    reduced_motion: true
+    locale: en-US
+    timezone: UTC
+
+outcomes:
+  success:
+    default: true
+  invalid-credentials:
+    assert:
+      - type: browser.text
+        session: ui
+        target: { role: alert }
+        equals: Invalid username or password
+    then:
+      - id: still-signed-out
+        title: Check the deployments page still asks to sign in
+        action:
+          type: browser.goto
+          session: ui
+          url: /deployments
+        assert:
+          - type: browser.url
+            matches: /login$
+          - type: browser.visible
+            target: { role: heading, name: Sign in }
+  account-disabled:
+    assert:
+      - type: browser.text
+        session: ui
+        target: { role: alert }
+        equals: Account disabled
+    then:
+      - id: disabled-still-signed-out
+        title: Check the deployments page still asks to sign in
+        action:
+          type: browser.goto
+          session: ui
+          url: /deployments
+        assert:
+          - type: browser.url
+            matches: /login$
+
+steps:
+  - id: open
+    title: Open the sign-in page
+    action:
+      type: browser.goto
+      session: ui
+      url: /login
+    assert:
+      - type: browser.title
+        contains: Sign in
+      - type: browser.visible
+        target: { role: heading, name: Sign in }
+    capture: { screenshot: sign-in-page }
+
+  - id: username
+    title: Enter the username
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Username }
+      value: "{{input.username}}"
+
+  - id: password
+    title: Enter the password
+    # Filled from a secret, so the field is masked in every screenshot
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Password }
+      value: "{{input.password}}"
+    capture: { screenshot: credentials }
+
+  - id: sign-in
+    title: Sign in
+    action:
+      type: browser.click
+      session: ui
+      target: { role: button, name: Sign in }
+    decide: [invalid-credentials, account-disabled]
+    assert:
+      - type: browser.url
+        matches: /deployments$
+      - type: browser.text
+        target: { testid: user }
+        equals: "{{input.username}}"
+    capture: { screenshot: after-sign-in }

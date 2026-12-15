@@ -3,7 +3,8 @@
 # pid. Refuses to start a second copy.
 #
 # Input (JSON on stdin): {"binary", "state_dir" (both absolute), "listen",
-#   "max_deployments", "ready_after", "clock", "token"}
+#   "max_deployments", "ready_after", "clock", "token", and optionally
+#   "admin_password" and "disabled_password"}
 # Output (JSON on stdout): {"pid": 1234, "data": "/abs/data.json",
 #   "log": "/abs/app.log"}
 # Values must not contain '"', ',' or '}': the input is read with sed, so
@@ -21,6 +22,8 @@ max=$(field max_deployments)
 ready_after=$(field ready_after)
 clock=$(field clock)
 token=$(field token)
+admin_password=$(field admin_password)
+disabled_password=$(field disabled_password)
 
 for p in "$binary" "$state_dir"; do
 	case "$p" in
@@ -48,10 +51,10 @@ set -- --listen "$listen" --data "$state_dir/data.json"
 [ -n "$ready_after" ] && set -- "$@" --ready-after "$ready_after"
 [ -n "$clock" ] && set -- "$@" --clock "$clock"
 
-# The token goes in the environment, not on the command line, where any
-# user could read it. The app's own output goes to its log, so DART is
-# not left waiting on it
-FIXTURE_TOKEN="$token" nohup "$binary" "$@" >"$state_dir/app.log" 2>&1 </dev/null &
+# The token and passwords go in the environment, not on the command line,
+# where any user could read them. The app's own output goes to its log,
+# so DART is not left waiting on it
+FIXTURE_TOKEN="$token" FIXTURE_ADMIN_PASSWORD="$admin_password" FIXTURE_DISABLED_PASSWORD="$disabled_password" nohup "$binary" "$@" >"$state_dir/app.log" 2>&1 </dev/null &
 pid=$!
 echo "$pid" >"$pidfile"
 sleep 0.2
