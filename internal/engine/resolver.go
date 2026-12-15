@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,17 @@ type Resolver struct {
 	Redactor *Redactor
 
 	outputs map[string]map[string]any
+	secrets map[string]bool
+}
+
+// SecretNames returns the names of the secrets resolved so far, sorted.
+func (r *Resolver) SecretNames() []string {
+	names := make([]string, 0, len(r.secrets))
+	for n := range r.secrets {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // SetOutputs records a step's outputs for later references.
@@ -136,6 +148,10 @@ func (r *Resolver) lookup(expr string) (any, error) {
 			return nil, err
 		}
 		r.Redactor.Add(v)
+		if r.secrets == nil {
+			r.secrets = map[string]bool{}
+		}
+		r.secrets[name] = true
 		return v, nil
 	case "os":
 		lookup := r.LookupOS

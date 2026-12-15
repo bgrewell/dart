@@ -44,8 +44,8 @@ func cliExec(nodes map[string]ifaces.Node) engine.Action {
 			}
 			return out
 		},
-		Run: func(ctx context.Context, p engine.Params) (*engine.Observation, error) {
-			return runCommand(ctx, nodes, p)
+		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
+			return runCommand(ctx, nodes, step, p)
 		},
 		Preflight: func(p engine.Params, pending map[string]bool) []error {
 			if pending["target"] {
@@ -94,7 +94,14 @@ func cliExcerpt(c *engine.CLIRecord) string {
 	return execution.Excerpt(out)
 }
 
-func runCommand(ctx context.Context, nodes map[string]ifaces.Node, p engine.Params) (*engine.Observation, error) {
+// runCommand runs the command with DART_ARTIFACTS_DIR, and its alias
+// DART_ARTIFACT_DIR, set to an empty directory on the target, then
+// collects what the command left there and the step's capture.files
+// matches. The local target's directory is a temporary one on this host,
+// so nothing reaches the run record unredacted, even when the run stops
+// partway; on other targets it is made by the command itself, as in
+// legacy execute steps.
+func runCommand(ctx context.Context, nodes map[string]ifaces.Node, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
 	command, err := p.String("command", "")
 	if err != nil {
 		return nil, err
@@ -119,14 +126,26 @@ func runCommand(ctx context.Context, nodes map[string]ifaces.Node, p engine.Para
 	if !ok {
 		return nil, undefinedNode(target)
 	}
-	full := buildCommand(command, env, workdir)
+	files, err := openFiles(step, node, target, target == LocalTarget)
+	if err != nil {
+		return nil, err
+	}
+	full := files.wrap(buildCommand(command, env, workdir))
 	obs := &engine.Observation{Kind: "cli", CLI: &engine.CLIRecord{Command: command, Target: target}}
 
 	start := time.Now()
 	result, err := execute(ctx, node, full, timeout)
 	obs.CLI.DurationMS = time.Since(start).Milliseconds()
+	if err == nil && files != nil {
+		err = files.capture.SetupError(result)
+	}
+	missed, collectErr := files.finish()
+	obs.CaptureMissed = missed
 	if err != nil {
 		return obs, err
+	}
+	if collectErr != nil {
+		return obs, collectErr
 	}
 	stdout, err := result.StdoutBytes()
 	if err != nil {
@@ -177,6 +196,12 @@ func execute(ctx context.Context, node ifaces.Node, command string, timeout time
 	}
 	done := make(chan outcome, 1)
 	go func() {
+		// A panic here would end the process, as no one else can recover it
+		defer func() {
+			if p := recover(); p != nil {
+				done <- outcome{nil, fmt.Errorf("internal error running the command: %v", p)}
+			}
+		}()
 		r, err := node.Execute(command)
 		done <- outcome{r, err}
 	}()

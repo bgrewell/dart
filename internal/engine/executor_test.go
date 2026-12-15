@@ -26,7 +26,7 @@ func fakeRegistry(t *testing.T) *Registry {
 			}
 			return nil
 		},
-		Run: func(_ context.Context, p Params) (*Observation, error) {
+		Run: func(_ context.Context, _ StepContext, p Params) (*Observation, error) {
 			obs := &Observation{Kind: "fake", CLI: &CLIRecord{Stdout: "printed " + p.text("doc")}}
 			if doc, ok := p["doc"]; ok {
 				obs.Document, obs.HasDocument = doc, true
@@ -43,12 +43,12 @@ func fakeRegistry(t *testing.T) *Registry {
 	}))
 	require.NoError(t, reg.AddAction(Action{
 		Name: "fake.fail", Params: []Param{{Name: "msg", Type: ParamString}},
-		Run: func(_ context.Context, p Params) (*Observation, error) {
+		Run: func(_ context.Context, _ StepContext, p Params) (*Observation, error) {
 			return nil, errors.New(p.text("msg"))
 		},
 	}))
 	require.NoError(t, reg.AddAction(Action{Name: "other.act", Observes: "other",
-		Run: func(context.Context, Params) (*Observation, error) { return &Observation{}, nil }}))
+		Run: func(context.Context, StepContext, Params) (*Observation, error) { return &Observation{}, nil }}))
 	require.NoError(t, reg.AddAssertion(Assertion{
 		Name: "fake.check", Requires: "fake",
 		Params: []Param{{Name: "pass", Type: ParamAny, Required: true}},
@@ -346,4 +346,93 @@ steps:
 	assert.NotContains(t, all, "hunter2")
 	assert.Contains(t, all, "***")
 	assert.Equal(t, map[string]any{"p": "***", "t": "***"}, r.Steps[0].Action.Observation.Document)
+}
+
+func TestExecutorEvents(t *testing.T) {
+	src := head + `steps:
+  - id: a
+    title: A
+    action: { type: fake.ok, doc: { v: 1 } }
+    assert: [{ type: fake.check, pass: true }]
+    outputs: { v: $.v }
+  - id: b
+    title: B
+    action: { type: fake.ok, code: 1 }
+  - id: c
+    title: C
+    action: { type: fake.ok }
+`
+	plan, issues := Compile(mustParse(t, src), fakeRegistry(t))
+	require.Empty(t, issues)
+	var got []string
+	r := NewExecutor(&Resolver{}, &Redactor{}, WithRunID("run-x"), OnEvent(func(e Event) {
+		s := string(e.Type) + " " + e.Step + " " + e.Action + e.Assertion + " " + e.Status
+		if e.Index != nil {
+			s += fmt.Sprintf(" #%d", *e.Index)
+		}
+		if e.HasValue {
+			s += fmt.Sprintf(" %s=%v", e.Output, e.Value)
+		}
+		got = append(got, strings.Join(strings.Fields(s), " "))
+	})).Run(context.Background(), plan)
+	assert.Equal(t, "run-x", r.RunID)
+	assert.Equal(t, []string{
+		"run.started running",
+		"step.started a",
+		"action.completed a fake.ok passed",
+		"assertion.completed a fake.check passed #0",
+		"output.extracted a v=1",
+		"step.finished a passed",
+		"step.started b",
+		"action.completed b fake.ok passed",
+		"assertion.completed b fake.code failed #-1",
+		"step.finished b failed",
+		"step.finished c skipped",
+		"run.finished failed",
+	}, got)
+}
+
+func TestExecutorSurvivesAPanic(t *testing.T) {
+	reg := fakeRegistry(t)
+	require.NoError(t, reg.AddAction(Action{Name: "fake.panic", Run: func(context.Context, StepContext, Params) (*Observation, error) {
+		panic("kaboom")
+	}}))
+	plan, issues := Compile(mustParse(t, head+`steps:
+  - { id: a, title: A, action: { type: fake.panic } }
+  - { id: b, title: B, action: { type: fake.ok } }
+`), reg)
+	require.Empty(t, issues)
+	r := NewExecutor(&Resolver{}, &Redactor{}).Run(context.Background(), plan)
+	assert.Equal(t, RunError, r.Status)
+	assert.True(t, r.Interrupted)
+	assert.Equal(t, "internal error: kaboom", r.Steps[0].Error)
+	assert.Equal(t, "a=error b=skipped", statuses(r))
+}
+
+func TestExecutorStepContextAndCapture(t *testing.T) {
+	reg := fakeRegistry(t)
+	var seen StepContext
+	require.NoError(t, reg.AddAction(Action{Name: "fake.files", Run: func(_ context.Context, s StepContext, _ Params) (*Observation, error) {
+		seen = s
+		return &Observation{CaptureMissed: `artifacts pattern "*.log" matched no files on node local`}, nil
+	}}))
+	plan, issues := Compile(mustParse(t, head+`steps:
+  - id: a
+    title: A
+    action: { type: fake.files }
+    capture: { files: ["*.log"] }
+`), reg)
+	require.Empty(t, issues)
+	type sink struct{ FileSink }
+	r := NewExecutor(&Resolver{}, &Redactor{}, WithFiles(func(id string) FileSink {
+		assert.Equal(t, "a", id)
+		return sink{}
+	})).Run(context.Background(), plan)
+	assert.Equal(t, "a", seen.StepID)
+	assert.Equal(t, []string{"*.log"}, seen.Capture)
+	assert.NotNil(t, seen.Files)
+	assert.Equal(t, RunFailed, r.Status)
+	require.Len(t, r.Steps[0].Assertions, 1)
+	assert.Equal(t, CaptureCheck, r.Steps[0].Assertions[0].Type)
+	assert.Contains(t, r.Steps[0].Assertions[0].Message, `"*.log" matched no files`)
 }

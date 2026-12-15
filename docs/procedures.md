@@ -71,6 +71,7 @@ dart run login.yaml --format json               # the result as JSON
 | `--env-value name=value` | The value of `{{env.name}}`; repeatable. Environment files take over in a later release. |
 | `--secrets file` | A YAML file of `name: value` secrets for `{{secret.name}}`. |
 | `--path dir` | Where to look for a procedure given by id (default `.`). |
+| `--artifacts-dir dir` | The run record's directory, which must be new or empty (default `dart-artifacts/<run id>/`). See [Run record](#run-record). |
 | `--format text\|json` | Output format (default `text`). |
 | `--color auto\|always\|never` | Colour in text output (default `auto`: on a terminal, unless `NO_COLOR` is set). |
 | `-v`, `--verbose` | Show the full stdout and stderr, or response body, of a step that fails. |
@@ -88,8 +89,11 @@ What happens, in order:
    `{{input.node}}`. Problems, such as a missing required input, an
    unset `env` value, a missing secret, an unreadable secrets file or a
    target with no node, are reported all together, and nothing runs.
-3. **Steps.** The steps run in order. The first step that fails or errors
-   ends the run, and the steps after it are skipped.
+3. **Run record.** The run directory is created. If it cannot be, or it
+   already holds files, nothing runs (exit `5`).
+4. **Steps.** The steps run in order. The first step that fails or errors
+   ends the run, and the steps after it are skipped. Everything is
+   recorded in the run directory as it happens.
 
 ### A worked example
 
@@ -150,7 +154,7 @@ examples.local-hello Greet someone and check the greeting
       ✓ cli.contains ("hello, Ada")
 
 passed in 7ms: 2 passed; outcome success
-run-20261215T024429Z-3775f9
+run-20261215T030041Z-142127 recorded in dart-artifacts/run-20261215T030041Z-142127
 ```
 
 Each step gets `✓` (passed), `✗` (an assertion failed), `!` (an error,
@@ -168,8 +172,8 @@ says what was expected and what was found:
 failed in 8ms: 1 passed, 1 failed
 ```
 
-The last line is the run's ID. With `--format json` the output is one
-JSON object: `run_id`, `procedure`, `title`, `status`, `outcome`,
+The last line is the run's ID and its [run record](#run-record). With
+`--format json` the output is one JSON object: `run_id`, `run_dir`, `procedure`, `title`, `status`, `outcome`,
 `started`, `ended`, `duration_ms`, `inputs` and `steps`. Each step has
 `id`, `title`, `status`, `action` (its `type`, `status`, `error`,
 `duration_ms` and `observation`: what the command printed or the server
@@ -207,7 +211,151 @@ Encode such a secret before it goes into a URL, or send it in a header.
 | `0` | Every step passed. |
 | `1` | An assertion failed. |
 | `2` | A usage error, an invalid definition, or a value that pre-flight could not resolve. Nothing ran. |
-| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; or the run was interrupted (Ctrl-C). |
+| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
+
+## Run record
+
+Every `dart run` writes a self-contained record of the run to its run
+directory, `dart-artifacts/<run id>/` unless `--artifacts-dir` names
+another. The record is written as the run goes, and is finished even
+when a step fails, the run is interrupted with Ctrl-C, or DART hits an
+internal error.
+
+```text
+dart-artifacts/run-20261215T030041Z-142127/
+├── manifest.json        what the run was, and every file in the record
+├── events.jsonl         what happened, one event per line
+├── results.json         the result, as dart run --format json prints it
+├── junit.xml            the result for CI test panels
+├── definitions/
+│   └── examples/procedures/local-hello.yaml   the procedure as it ran
+└── files/
+    └── <step id>/       files the step captured
+```
+
+`files/` exists only when a step captured something.
+
+**Secrets never reach the record.** Everything written passes through
+the same redaction as the console, including the copies of definitions
+and the text files steps capture, which are redacted as they are stored.
+A binary file cannot be redacted: it is stored as it is, marked
+`"sensitivity": "unredacted-binary"` in the manifest, and `dart run`
+prints a warning when the run has secrets.
+
+### `events.jsonl`
+
+One JSON object per line, written as each event happens. Every event
+has `schema_version` (1), `run_id`, `seq`, `time`, `type`, `procedure`
+and `artifacts` (the files the step stored so far, on `action.completed`
+and `step.finished`), and, where they apply, `step`, `action`,
+`assertion`, `index`, `implicit`, `status`, `duration_ms` and `message`.
+
+| Type | When |
+|---|---|
+| `run.started` | The run starts. |
+| `step.started` | A step starts; `message` is its title. |
+| `action.completed` | The step's action ended: `status` is `passed` or `error`. |
+| `assertion.completed` | An assertion was judged; `index` is its place in `assert:`, `-1` for an implicit check. |
+| `output.extracted` | An output was read: `output` is its name, and `value` its value when short. |
+| `step.finished` | A step ended, or was skipped. |
+| `run.finished` | The run ended: `status` is the run's status. |
+
+```json
+{"schema_version":1,"run_id":"run-20261215T030041Z-142127","seq":3,"time":"2026-12-15T03:00:41.926978073Z","type":"action.completed","procedure":"examples.local-hello","step":"greet","action":"cli.exec","status":"passed","duration_ms":2,"artifacts":[]}
+```
+
+### `results.json`
+
+The run's result, exactly as `dart run --format json` prints it (see
+[A worked example](#a-worked-example)), including `run_dir`.
+
+### `junit.xml`
+
+One `<testsuite>` for the procedure and one `<testcase>` per step, named
+`<step id>: <title>`, with the procedure's id as `classname`. A failed
+step has a `<failure>` listing each failed assertion's expected and
+found values; a step that errored has an `<error>` with its error; a
+skipped step is `<skipped/>`.
+
+```xml
+<testsuite name="examples.local-hello" tests="2" failures="1" errors="0" skipped="0" time="0.008" timestamp="2026-12-15T03:00:41Z">
+  <testcase name="greet: Print a JSON greeting" classname="examples.local-hello" time="0.002"></testcase>
+  <testcase name="repeat: Repeat the greeting" classname="examples.local-hello" time="0.005">
+    <failure message="checks failed">cli.line_count: expected 5, got 2</failure>
+  </testcase>
+</testsuite>
+```
+
+### `manifest.json`
+
+```jsonc
+{
+  "manifest_version": 2,
+  "run_id": "run-20261215T030041Z-142127",
+  "procedure": "examples.local-hello",
+  "started": "2026-12-15T03:00:41.924110477Z",
+  "ended": "2026-12-15T03:00:41.932566349Z",
+  "status": "passed",                 // as in results.json
+  "outcome": "success",
+  "completion": "completed",          // completed, canceled (Ctrl-C) or interrupted (internal error)
+  "dart": { "version": "v0.9.0", "commit": "62b0428", "build_date": "2026.12.14_101500" },
+  "host": { "os": "linux", "arch": "amd64" },
+  "definitions": [{
+    "path": "examples/procedures/local-hello.yaml",   // also its place under definitions/
+    "id": "examples.local-hello",
+    "kind": "procedure",
+    "sha256": "1878…",                // of the file as it was read
+    "git": {                          // left out outside a git repository
+      "commit": "62b0428fecf20f8675e4e62ff1d73b458d2e8d60",
+      "dirty": true,                  // the working tree had uncommitted changes
+      "path": "examples/procedures/local-hello.yaml"
+    }
+  }],
+  "inputs": { "name": "Ada", "times": 2 },   // secret inputs show as ***
+  "env_values": {},                   // the --env-value values
+  "secrets": [],                      // the names of the secrets used, never their values
+  "files": [{                         // every file in the record but the manifest
+    "path": "files/make/report.txt",
+    "kind": "file",                   // record, definition or file
+    "source": "execute",              // dart for the record's own files
+    "sha256": "…",
+    "size": 1832,
+    "media_type": "text/plain; charset=utf-8",
+    "step": "make",
+    "sensitivity": "redacted"         // or unredacted-binary
+  }]
+}
+```
+
+Legacy suites (`dart -c`) keep writing version 1 manifests, unchanged.
+
+### Files from steps
+
+A `cli.exec` command finds an empty directory in `DART_ARTIFACTS_DIR`,
+also exported as `DART_ARTIFACT_DIR`. Whatever it leaves there is stored
+in `files/<step id>/`, keeping its path:
+
+```yaml
+- id: diagnostics
+  title: Collect diagnostics
+  action:
+    type: cli.exec
+    command: journalctl -u myservice > "$DART_ARTIFACTS_DIR/myservice.log"
+```
+
+On the local machine the directory is a temporary one, collected when
+the command ends. A step's `capture.files` names more files to store, by
+glob pattern, looked for on the step's target (for `http.request`, on
+the machine DART runs on); each is stored by its base name. A pattern
+that matches nothing fails the step with a `capture.files` check, as the
+`artifacts` option does in legacy suites:
+
+```yaml
+  capture:
+    files: [/var/log/myservice/*.log]
+```
+
+`capture.screenshot` is not used until browser steps arrive.
 
 ## Files
 

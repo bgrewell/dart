@@ -97,7 +97,7 @@ func (p *runPrinter) assertion(a *engine.AssertionResult) {
 		}
 		p.printf("      %s %s%s\n", p.pass.Sprint("✓"), name, detail)
 	case engine.StepFailed:
-		p.printf("      %s %s: expected %s, got %s\n", p.fail.Sprint("✗"), name, a.Expected, a.Actual)
+		p.printf("      %s %s: expected %s, got %s\n", p.fail.Sprint("✗"), name, a.Expected, strings.TrimRight(a.Actual, "\n"))
 		if a.Message != "" {
 			p.block("          ", a.Message)
 		}
@@ -146,5 +146,9 @@ func (p *runPrinter) summary(r *engine.RunResult) {
 	if r.Error != "" {
 		p.printf("%s\n", p.fail.Sprint(r.Error))
 	}
-	p.printf("%s\n", p.dim.Sprint(r.RunID))
+	if r.RunDir != "" {
+		p.printf("%s\n", p.dim.Sprintf("%s recorded in %s", r.RunID, r.RunDir))
+	} else {
+		p.printf("%s\n", p.dim.Sprint(r.RunID))
+	}
 }

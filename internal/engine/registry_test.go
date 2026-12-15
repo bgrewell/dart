@@ -10,7 +10,7 @@ import (
 
 func TestRegistryChecksParams(t *testing.T) {
 	reg := NewRegistry()
-	noop := func(context.Context, Params) (*Observation, error) { return nil, nil }
+	noop := func(context.Context, StepContext, Params) (*Observation, error) { return nil, nil }
 	require.NoError(t, reg.AddAction(Action{
 		Name: "x.do", Run: noop,
 		Params: []Param{

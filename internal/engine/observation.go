@@ -12,6 +12,9 @@ type Observation struct {
 	// set; null is a valid document.
 	Document    any  `json:"document,omitempty"`
 	HasDocument bool `json:"has_document"`
+	// CaptureMissed, when set, says which capture.files patterns matched
+	// nothing, which fails the step's capture check.
+	CaptureMissed string `json:"-"`
 }
 
 // CLIRecord is what a command did.
@@ -39,7 +42,7 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 	if o == nil {
 		return nil
 	}
-	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document)}
+	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document), CaptureMissed: r.String(o.CaptureMissed)}
 	if o.CLI != nil {
 		c := *o.CLI
 		c.Command, c.Stdout, c.Stderr = r.String(c.Command), r.String(c.Stdout), r.String(c.Stderr)

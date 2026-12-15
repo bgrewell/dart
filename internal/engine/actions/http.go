@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,10 +43,28 @@ func httpRequest(transport http.RoundTripper) engine.Action {
 			}
 			return nil
 		},
-		Run: func(ctx context.Context, p engine.Params) (*engine.Observation, error) {
-			return doRequest(ctx, transport, p)
+		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
+			obs, err := doRequest(ctx, transport, p)
+			return captureOnHost(step, obs, err)
 		},
 	}
+}
+
+// captureOnHost collects an http.request step's capture.files matches,
+// which are looked for on this host, where the request was sent from.
+func captureOnHost(step engine.StepContext, obs *engine.Observation, err error) (*engine.Observation, error) {
+	if len(step.Capture) == 0 {
+		return obs, err
+	}
+	files, openErr := openFiles(step, nil, LocalTarget, true)
+	if openErr != nil {
+		return obs, errors.Join(err, openErr)
+	}
+	missed, collectErr := files.finish()
+	if obs != nil {
+		obs.CaptureMissed = missed
+	}
+	return obs, errors.Join(err, collectErr)
 }
 
 func validMethod(m string) bool {

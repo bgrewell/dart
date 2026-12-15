@@ -9,12 +9,16 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/exitcode"
 	"github.com/bgrewell/dart/internal/procedure"
+	"github.com/bgrewell/dart/internal/runrecord"
 	"github.com/bgrewell/dart/pkg/ifaces"
 	"github.com/bgrewell/dart/pkg/nodetypes"
 )
@@ -31,6 +35,8 @@ Flags:
   --secrets file           a YAML file of secrets for {{secret.name}}; a
                            secret not in it is read from DART_SECRET_<NAME>
   --path dir               where to find a procedure given by id (default .)
+  --artifacts-dir dir      the run record's directory, which must be new or
+                           empty (default dart-artifacts/<run id>)
   --format text|json       output format (default text)
   --color auto|always|never
   -v, --verbose            show a failed command's full stdout and stderr
@@ -48,6 +54,8 @@ type runEnv struct {
 	lookupEnv func(string) (string, bool)
 	nodes     map[string]ifaces.Node
 	isTTY     bool
+	// stepHook, when set, sees each step's result as it ends; for tests.
+	stepHook func(*engine.StepResult)
 }
 
 // runRun implements dart run.
@@ -82,13 +90,14 @@ func (kv *keyValues) Set(s string) error {
 }
 
 type runFlags struct {
-	inputs, env keyValues
-	secrets     string
-	path        string
-	format      string
-	color       string
-	verbose     bool
-	target      string
+	inputs, env  keyValues
+	secrets      string
+	artifactsDir string
+	path         string
+	format       string
+	color        string
+	verbose      bool
+	target       string
 }
 
 func parseRunFlags(args []string) (*runFlags, error) {
@@ -99,6 +108,7 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.Var(&f.env, "env-value", "")
 	fs.StringVar(&f.secrets, "secrets", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
+	fs.StringVar(&f.artifactsDir, "artifacts-dir", "", "")
 	fs.StringVar(&f.format, "format", "text", "")
 	fs.StringVar(&f.color, "color", "auto", "")
 	fs.BoolVar(&f.verbose, "v", false, "")
@@ -175,14 +185,111 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return usageErr("%s\nnothing ran", redactor.String(strings.ReplaceAll(err.Error(), "\n", "\ndart run: ")))
 	}
 
-	var opts []engine.ExecutorOption
+	runID := engine.NewRunID(time.Now())
+	dir := f.artifactsDir
+	if dir == "" {
+		dir = filepath.Join(artifacts.RootDir, runID)
+	}
+	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Procedure: doc.Procedure.ID, Redactor: redactor, Warn: stderr})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dart run: %v\nnothing ran\n", err)
+		return exitcode.Infrastructure
+	}
+	meta := runrecord.Meta{
+		Build:     runrecord.Build{Version: version, Commit: rev, BuildDate: date},
+		Inputs:    inputs,
+		EnvValues: f.env.values,
+	}
+	for _, in := range doc.Procedure.Inputs {
+		if in.Type == procedure.TypeSecret {
+			meta.SecretInputs = append(meta.SecretInputs, in.Name)
+		}
+	}
+	return runRecorded(ctx, runSetup{flags: f, doc: doc, plan: plan, resolver: resolver, redactor: redactor, rec: rec, meta: meta, runID: runID}, stdout, stderr, env)
+}
+
+// runSetup is a run ready to start: validated, pre-flighted, and with its
+// record created.
+type runSetup struct {
+	flags    *runFlags
+	doc      *procedure.Document
+	plan     *engine.Plan
+	resolver *engine.Resolver
+	redactor *engine.Redactor
+	rec      *runrecord.Recorder
+	meta     runrecord.Meta
+	runID    string
+}
+
+// runRecorded runs the plan and finishes its record, whatever happens:
+// a run that fails, is canceled or panics still leaves results.json,
+// junit.xml and manifest.json beside its events.
+func runRecorded(ctx context.Context, s runSetup, stdout, stderr io.Writer, env runEnv) (code int) {
+	f, rec := s.flags, s.rec
+	started := time.Now()
+	var seen []*engine.StepResult
+	finish := func(result *engine.RunResult, completion runrecord.Completion) error {
+		s.meta.Inputs = result.Inputs
+		s.meta.Secrets = s.resolver.SecretNames()
+		return rec.Finish(result, completion, s.meta)
+	}
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		// What the executor did not finish: the steps reported so far,
+		// and the rest as skipped
+		result := &engine.RunResult{RunID: s.runID, Procedure: s.doc.Procedure.ID, Title: s.doc.Procedure.Title,
+			Status: engine.RunError, Started: started, Ended: time.Now(), Inputs: map[string]any{}, Steps: seen,
+			Error: s.redactor.String(fmt.Sprintf("internal error: %v", p))}
+		for k, v := range s.resolver.Inputs {
+			result.Inputs[k] = s.redactor.Value(v)
+		}
+		for _, ps := range s.plan.Steps[len(seen):] {
+			result.Steps = append(result.Steps, &engine.StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: engine.StepSkipped})
+		}
+		result.DurationMS = result.Ended.Sub(result.Started).Milliseconds()
+		rec.Event(engine.Event{Type: engine.EventRunFinished, Status: string(result.Status), Message: result.Error})
+		if err := finish(result, runrecord.Interrupted); err != nil {
+			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
+		}
+		_, _ = fmt.Fprintf(stderr, "dart run: %s; the run record is in %s\n", result.Error, rec.Dir())
+		code = exitcode.Infrastructure
+	}()
+
+	if err := rec.AddDefinition(s.doc); err != nil {
+		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
+	}
+	opts := []engine.ExecutorOption{
+		engine.WithRunID(s.runID),
+		engine.WithFiles(rec.StepFiles),
+		engine.OnEvent(rec.Event),
+	}
 	var out *runPrinter
 	if f.format == "text" {
 		out = newRunPrinter(stdout, useColor(f.color, env.isTTY), f.verbose)
-		out.header(doc.Procedure)
-		opts = append(opts, engine.OnStepFinished(out.step))
+		out.header(s.doc.Procedure)
 	}
-	result := engine.NewExecutor(resolver, redactor, opts...).Run(ctx, plan)
+	opts = append(opts, engine.OnStepFinished(func(sr *engine.StepResult) {
+		seen = append(seen, sr)
+		if out != nil {
+			out.step(sr)
+		}
+		if env.stepHook != nil {
+			env.stepHook(sr)
+		}
+	}))
+	result := engine.NewExecutor(s.resolver, s.redactor, opts...).Run(ctx, s.plan)
+
+	completion := runrecord.Completed
+	switch {
+	case result.Status == engine.RunCanceled:
+		completion = runrecord.Canceled
+	case result.Interrupted:
+		completion = runrecord.Interrupted
+	}
+	recordErr := finish(result, completion)
 
 	if f.format == "json" {
 		enc := json.NewEncoder(stdout)
@@ -193,7 +300,14 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	} else {
 		out.summary(result)
 	}
-	return runExitCode(result.Status)
+	code = runExitCode(result.Status)
+	if recordErr != nil {
+		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", s.redactor.String(recordErr.Error()))
+		if code == exitcode.Passed {
+			code = exitcode.Infrastructure
+		}
+	}
+	return code
 }
 
 // runExitCode maps a run status to the process exit code.

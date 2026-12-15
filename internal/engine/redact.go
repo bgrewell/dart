@@ -68,6 +68,17 @@ func (r *Redactor) add(value string) {
 	r.replacer = strings.NewReplacer(pairs...)
 }
 
+// Len returns how many values, counting each form of a secret, are
+// redacted.
+func (r *Redactor) Len() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.values)
+}
+
 // String returns s with every recorded value replaced by RedactedMarker.
 func (r *Redactor) String(s string) string {
 	if r == nil {
