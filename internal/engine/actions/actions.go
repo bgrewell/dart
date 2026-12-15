@@ -55,5 +55,5 @@ func Register(reg *engine.Registry, opts Options) error {
 			return err
 		}
 	}
-	return nil
+	return reg.AddSessionKind(httpSessionKind(opts.Transport))
 }

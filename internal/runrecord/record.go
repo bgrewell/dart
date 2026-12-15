@@ -152,6 +152,7 @@ type eventLine struct {
 	Outcome       string          `json:"outcome,omitempty"`
 	Value         json.RawMessage `json:"value,omitempty"`
 	Attempt       int             `json:"attempt,omitempty"`
+	Session       string          `json:"session,omitempty"`
 	Artifacts     []string        `json:"artifacts"`
 }
 
@@ -185,6 +186,7 @@ func (r *Recorder) Event(ev engine.Event) {
 		Output:        ev.Output,
 		Outcome:       ev.Outcome,
 		Attempt:       ev.Attempt,
+		Session:       ev.Session,
 		Artifacts:     []string{},
 	}
 	if ev.Procedure != "" {

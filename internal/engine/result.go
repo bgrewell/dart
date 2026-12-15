@@ -57,6 +57,9 @@ type RunResult struct {
 	// Environment is how the run's environment was set up and cleaned up;
 	// nil when the run has none.
 	Environment *EnvironmentResult `json:"environment,omitempty"`
+	// Sessions are the sessions the run opened, in the order they
+	// opened; omitted when it opened none.
+	Sessions []*SessionResult `json:"sessions,omitempty"`
 	// RunDir is the run record's directory, when the run keeps one.
 	RunDir string `json:"run_dir,omitempty"`
 	// Interrupted is set when the run stopped on an internal error rather

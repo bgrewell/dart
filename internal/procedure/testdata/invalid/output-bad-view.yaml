@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: outputs.view
+title: An output that reads a view that does not exist
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    outputs:
+      code: { path: $.status, from: reply }

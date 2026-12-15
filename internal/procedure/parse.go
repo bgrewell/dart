@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ var reservedOutcomes = []string{"unclassified", "incomplete", "blocked"}
 
 // The keys each mapping accepts.
 var (
-	procedureKeys = []string{"version", "kind", "id", "title", "description", "tags", "inputs", "requires", "covers", "defaults", "outcomes", "steps"}
+	procedureKeys = []string{"version", "kind", "id", "title", "description", "tags", "inputs", "requires", "covers", "defaults", "sessions", "outcomes", "steps"}
 	suiteKeys     = []string{"version", "kind", "id", "title", "description", "tags", "cases"}
 	envKeys       = []string{"version", "kind", "id", "title", "description", "nodes", "docker", "lxd", "values"}
 	inputKeys     = []string{"type", "description", "default", "example", "required", "enum"}
@@ -46,6 +47,9 @@ var (
 	defaultsKeys  = []string{"decide_timeout"}
 	caseKeys      = []string{"id", "procedure", "inputs", "expect"}
 	expectKeys    = []string{"outcome"}
+	outputKeys    = []string{"path", "from"}
+	// sessionTypePattern is the shape of a session type, such as http.
+	sessionTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
 // Parse reads one definition file. It returns a nil document when the file
@@ -252,6 +256,9 @@ func (p *parser) procedure(root *yaml.Node) *Procedure {
 		if d := df.val["decide_timeout"]; d != nil {
 			proc.Defaults.DecideTimeout, _ = p.duration(d, "defaults.decide_timeout", "")
 		}
+	}
+	if n := f.val["sessions"]; n != nil {
+		proc.Sessions = p.sessions(n)
 	}
 	if n := f.val["outcomes"]; n != nil {
 		proc.OutcomesPos = posOf(f.key["outcomes"])
@@ -774,20 +781,96 @@ func (p *parser) outputs(n *yaml.Node, what string) []Output {
 	p.checkDuplicates(n, "outputs of "+what)
 	var out []Output
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i], n.Content[i+1]
+		k, v := n.Content[i], resolve(n.Content[i+1])
 		if !namePattern.MatchString(k.Value) {
 			p.errorf(posOf(k), "output name %q must start with a letter or _ and hold only letters, digits, _ and -", k.Value)
 		}
-		path, ok := p.str(v, fmt.Sprintf("output %q of %s", k.Value, what))
+		o := Output{Name: k.Value, Pos: posOf(k)}
+		of := fmt.Sprintf("output %q of %s", k.Value, what)
+		pathNode := v
+		if v.Kind == yaml.MappingNode {
+			// The long form: {path: $.status, from: response}
+			f := p.mapping(v, of, outputKeys)
+			pathNode = f.val["path"]
+			if pathNode == nil {
+				p.errorf(posOf(v), "%s is missing path", of)
+				continue
+			}
+			if fn := f.val["from"]; fn != nil {
+				o.FromPos = posOf(fn)
+				if from, ok := p.str(fn, "from of "+of); ok {
+					if _, known := OutputViews[from]; !known {
+						p.errorf(posOf(fn), "from of %s must be %s, or left out to read the action's JSON document", of, strings.Join(outputViewNames(), " or "))
+					}
+					o.From = from
+				}
+			}
+		}
+		path, ok := p.str(pathNode, of)
 		if !ok {
 			continue
 		}
 		if !strings.HasPrefix(path, "$") {
-			p.errorf(posOf(v), "output %q of %s must be a JSONPath expression starting with $, such as $.ready_at", k.Value, what)
+			p.errorf(posOf(pathNode), "%s must be a JSONPath expression starting with $, such as $.ready_at", of)
 		} else if _, err := jsonpath.Parse(path); err != nil {
-			p.errorf(posOf(v), "output %q of %s is not a valid JSONPath expression: %v", k.Value, what, err)
+			p.errorf(posOf(pathNode), "%s is not a valid JSONPath expression: %v", of, err)
 		}
-		out = append(out, Output{Name: k.Value, Path: path, Pos: posOf(k)})
+		o.Path = path
+		out = append(out, o)
+	}
+	return out
+}
+
+// outputViewNames returns the names of the output views, sorted.
+func outputViewNames() []string {
+	names := make([]string, 0, len(OutputViews))
+	for k := range OutputViews {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// sessions reads the procedure's sessions: a mapping of session names to
+// a type and its parameters.
+func (p *parser) sessions(n *yaml.Node) []*Session {
+	n = resolve(n)
+	if n.Kind != yaml.MappingNode {
+		p.errorf(posOf(n), "sessions must be a mapping of session names to sessions, such as {api: {type: http, base_url: ...}}")
+		return nil
+	}
+	p.checkDuplicates(n, "sessions")
+	var out []*Session
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], resolve(n.Content[i+1])
+		if !namePattern.MatchString(k.Value) {
+			p.errorf(posOf(k), "session name %q must start with a letter or _ and hold only letters, digits, _ and -", k.Value)
+		}
+		what := fmt.Sprintf("session %q", k.Value)
+		if v.Kind != yaml.MappingNode {
+			p.errorf(posOf(v), "%s must be a mapping with a type, such as {type: http, base_url: ...}", what)
+			continue
+		}
+		p.checkDuplicates(v, what)
+		s := &Session{Name: k.Value, Node: v, Pos: posOf(k), Params: map[string]any{}}
+		for j := 0; j+1 < len(v.Content); j += 2 {
+			pk, pv := v.Content[j], v.Content[j+1]
+			if pk.Value == "type" {
+				s.TypePos = posOf(pv)
+				if t, ok := p.str(pv, "the type of "+what); ok {
+					if !sessionTypePattern.MatchString(t) {
+						p.errorf(posOf(pv), "%s type %q must be a lowercase name, such as http", what, t)
+					}
+					s.Type = t
+				}
+				continue
+			}
+			s.Params[pk.Value] = decode(pv)
+		}
+		if s.TypePos == (Position{}) {
+			p.errorf(posOf(k), "%s is missing type", what)
+		}
+		out = append(out, s)
 	}
 	return out
 }

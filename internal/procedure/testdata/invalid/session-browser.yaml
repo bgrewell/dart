@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: sessions.browser
+title: A browser session, which arrives later
+sessions:
+  ui: { type: browser }
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

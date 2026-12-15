@@ -106,6 +106,10 @@ type Procedure struct {
 	// Covers lists the capabilities the procedure exercises; free text.
 	Covers   []string
 	Defaults Defaults
+	// Sessions are the named sessions the procedure declares, in
+	// declaration order. The default HTTP session is not among them
+	// unless the procedure declares it.
+	Sessions []*Session
 	// Outcomes are in declaration order. Without an outcomes block this
 	// holds the implicit default outcome "success".
 	Outcomes []*Outcome
@@ -116,6 +120,16 @@ type Procedure struct {
 	// OutcomesPos is where the outcomes block is, when there is one.
 	OutcomesPos Position
 	root        *yaml.Node
+}
+
+// Session returns the declared session called name, or nil.
+func (p *Procedure) Session(name string) *Session {
+	for _, s := range p.Sessions {
+		if s.Name == name {
+			return s
+		}
+	}
+	return nil
 }
 
 // Input returns the declared input called name, or nil.
@@ -287,7 +301,60 @@ type Output struct {
 	Name string
 	// Path is a JSONPath expression.
 	Path string
-	Pos  Position
+	// From names the view of the result Path reads: empty for the
+	// action's JSON document, or OutputFromResponse.
+	From    string
+	FromPos Position
+	Pos     Position
+}
+
+// OutputFromResponse is the output view of an http.request step's whole
+// response: {"status": ..., "headers": {...}, "body": ...}.
+const OutputFromResponse = "response"
+
+// OutputViews are the values an output's from: can take, beside the
+// default, and the kind of result each reads.
+var OutputViews = map[string]string{OutputFromResponse: "http"}
+
+// Session declares a named session that steps share, such as an HTTP
+// client whose cookie jar lasts from one step to the next. Its type says
+// what kind of session it is; its other keys are that type's parameters.
+type Session struct {
+	Name string
+	Type string
+	// Params holds every key but type, decoded.
+	Params map[string]any
+	// Node is the session's mapping, for the positions of its
+	// parameters.
+	Node *yaml.Node
+
+	Pos     Position
+	TypePos Position
+}
+
+// ParamPos returns the position of the session's parameter called name,
+// or of the session when it has no such parameter.
+func (s *Session) ParamPos(name string) Position {
+	c := Call{Node: s.Node, Pos: s.Pos}
+	return c.ParamPos(name)
+}
+
+// DefaultSession is the name of the HTTP session every procedure has
+// without declaring it, with the http type's defaults. A procedure may
+// declare it to configure it, as an http session.
+const DefaultSession = "http"
+
+// SessionTypeHTTP is the type of an HTTP session.
+const SessionTypeHTTP = "http"
+
+// SessionParam is the parameter an action takes to name the session it
+// runs in.
+const SessionParam = "session"
+
+// laterSessionTypes are session types that arrive in a later release,
+// with why they cannot be used yet.
+var laterSessionTypes = map[string]string{
+	"browser": "the browser session type arrives in a later Phase 2 PR, with the browser actions",
 }
 
 // Decide lists the outcomes that can occur at a step.

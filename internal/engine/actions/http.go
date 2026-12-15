@@ -3,7 +3,6 @@ package actions
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bgrewell/dart/internal/engine"
+	"github.com/bgrewell/dart/internal/procedure"
 )
 
 // maxBody is the most of a response body http.request reads.
@@ -29,8 +29,10 @@ func httpRequest(transport http.RoundTripper) engine.Action {
 		Name:        "http.request",
 		Description: "Send an HTTP request from the DART host and observe the response. Its JSON document is the response body, when the body is JSON.",
 		Observes:    "http",
+		Session:     procedure.SessionTypeHTTP,
 		Params: []engine.Param{
-			{Name: "url", Type: engine.ParamString, Required: true, Description: "The URL."},
+			{Name: "url", Type: engine.ParamString, Required: true, Description: "The URL; in a session with a base_url, it can be relative to it."},
+			{Name: "session", Type: engine.ParamString, Description: "The http session to send the request in, which keeps cookies from one step to the next. Without one, the request has a client and no cookies of its own."},
 			{Name: "method", Type: engine.ParamString, Description: "GET (default), HEAD, POST, PUT, PATCH, DELETE or OPTIONS."},
 			{Name: "headers", Type: engine.ParamStringMap, Description: "Request headers."},
 			{Name: "body", Type: engine.ParamBody, Description: "A string, or a mapping or list sent as JSON."},
@@ -44,7 +46,7 @@ func httpRequest(transport http.RoundTripper) engine.Action {
 			return nil
 		},
 		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
-			obs, err := doRequest(ctx, transport, p)
+			obs, err := doRequest(ctx, step, transport, p)
 			return captureOnHost(step, obs, err)
 		},
 	}
@@ -67,6 +69,37 @@ func captureOnHost(step engine.StepContext, obs *engine.Observation, err error) 
 	return obs, errors.Join(err, collectErr)
 }
 
+// stepHTTPSession returns the step's http session called name.
+func stepHTTPSession(ctx context.Context, step engine.StepContext, name string) (*httpSession, error) {
+	if step.Session == nil {
+		return nil, fmt.Errorf("session %q: this run has no sessions", name)
+	}
+	s, err := step.Session(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	hs, ok := s.(*httpSession)
+	if !ok {
+		return nil, fmt.Errorf("session %q is not an http session: http.request runs only in an http session", name)
+	}
+	return hs, nil
+}
+
+// cookieNames returns the names of the cookies a response sets, sorted
+// and once each, and nil when it sets none.
+func cookieNames(resp *http.Response) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, c := range resp.Cookies() {
+		if !seen[c.Name] {
+			seen[c.Name] = true
+			names = append(names, c.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 func validMethod(m string) bool {
 	for _, v := range methods {
 		if strings.EqualFold(v, m) {
@@ -76,10 +109,23 @@ func validMethod(m string) bool {
 	return false
 }
 
-func doRequest(ctx context.Context, transport http.RoundTripper, p engine.Params) (*engine.Observation, error) {
+func doRequest(ctx context.Context, step engine.StepContext, transport http.RoundTripper, p engine.Params) (*engine.Observation, error) {
 	url, err := p.String("url", "")
 	if err != nil {
 		return nil, err
+	}
+	name, err := p.String("session", "")
+	if err != nil {
+		return nil, err
+	}
+	var sess *httpSession
+	if name != "" {
+		if sess, err = stepHTTPSession(ctx, step, name); err != nil {
+			return nil, err
+		}
+		if url, err = sess.resolve(name, url); err != nil {
+			return nil, err
+		}
 	}
 	method, err := p.String("method", "GET")
 	if err != nil {
@@ -90,11 +136,27 @@ func doRequest(ctx context.Context, transport http.RoundTripper, p engine.Params
 	if err != nil {
 		return nil, err
 	}
-	timeout, err := p.Duration("timeout", 30*time.Second)
+	defaultTimeout, defaultInsecure := 30*time.Second, false
+	if sess != nil {
+		if sess.timeout > 0 {
+			defaultTimeout = sess.timeout
+		}
+		defaultInsecure = sess.insecure
+		// The session's headers, which the step's own override
+		merged := make(map[string]string, len(sess.headers)+len(headers))
+		for k, v := range sess.headers {
+			merged[http.CanonicalHeaderKey(k)] = v
+		}
+		for k, v := range headers {
+			merged[http.CanonicalHeaderKey(k)] = v
+		}
+		headers = merged
+	}
+	timeout, err := p.Duration("timeout", defaultTimeout)
 	if err != nil {
 		return nil, err
 	}
-	insecure, err := p.Bool("insecure_tls", false)
+	insecure, err := p.Bool("insecure_tls", defaultInsecure)
 	if err != nil {
 		return nil, err
 	}
@@ -125,15 +187,16 @@ func doRequest(ctx context.Context, transport http.RoundTripper, p engine.Params
 		req.Header.Set(k, v)
 	}
 	client := &http.Client{Transport: transport}
-	if transport == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		if insecure {
-			t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // asked for with insecure_tls
+	switch {
+	case sess != nil:
+		if client, err = sess.client(insecure); err != nil {
+			return nil, fmt.Errorf("session %q: %w", name, err)
 		}
-		client.Transport = t
+	case transport == nil:
+		client.Transport = newTransport(insecure)
 	}
 
-	obs := &engine.Observation{Kind: "http", HTTP: &engine.HTTPRecord{Method: method, URL: url}}
+	obs := &engine.Observation{Kind: "http", HTTP: &engine.HTTPRecord{Method: method, URL: url, Session: name}}
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -155,7 +218,14 @@ func doRequest(ctx context.Context, transport http.RoundTripper, p engine.Params
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
+		if sess != nil && k == "Set-Cookie" {
+			// A session keeps its cookies; the record names them only
+			continue
+		}
 		obs.HTTP.Headers[k] = resp.Header.Get(k)
+	}
+	if sess != nil {
+		obs.HTTP.CookiesSet = cookieNames(resp)
 	}
 	var doc any
 	if json.Unmarshal(data, &doc) == nil {

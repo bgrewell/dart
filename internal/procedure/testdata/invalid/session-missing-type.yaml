@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: sessions.untyped
+title: A session without a type
+sessions:
+  web: { base_url: "http://x/" }
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, session: web, url: /x }
