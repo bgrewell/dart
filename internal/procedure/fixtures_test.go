@@ -67,7 +67,7 @@ var invalidCases = []invalidCase{
 	{"unknown-procedure.yaml", 6, `unknown procedure "authentication.login" in case "one"`, false},
 	{"version-string.yaml", 1, `version must be the number 1`, true},
 	{"session-undeclared.yaml", 10, `step "go" uses session "wbe", which the procedure does not declare under sessions:`, false},
-	{"session-browser.yaml", 6, `session "ui": the browser session type arrives in a later Phase 2 PR`, false},
+	{"session-browser.yaml", 6, `session "browser" is of type http, but the name browser is the default browser session's: declare it as type browser, or use another name`, false},
 	{"session-missing-type.yaml", 6, `session "web" is missing type`, true},
 	{"output-bad-view.yaml", 10, `from of output "code" of step "go" must be response`, true},
 	{"zero-duration.yaml", 10, `script.timeout "0s" of step "wait" must be longer than zero`, false},

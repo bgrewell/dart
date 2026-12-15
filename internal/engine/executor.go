@@ -202,7 +202,7 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 	case !stopped && ctx.Err() == nil && plan.Default != nil:
 		res.Outcome = plan.Default.Outcome.Name
 		res.Decision = &RunDecision{Result: DecisionCompleted, Outcome: res.Outcome}
-		res.Assertions = e.finalCheck(plan.Default, last)
+		res.Assertions = e.finalCheck(ctx, plan.Default, last)
 		e.emit(Event{Type: EventOutcomeReached, Outcome: res.Outcome})
 	}
 	res.Sessions = e.closeSessions()
@@ -266,8 +266,8 @@ func (e *Executor) finish(res *RunResult, sr *StepResult) {
 
 // finalCheck runs the default outcome's assertions against the last main
 // step's observation.
-func (e *Executor) finalCheck(po *PlanOutcome, obs *Observation) []*AssertionResult {
-	set := e.evalSet(po.Outcome.Name, po.Outcome.Assert, po.Asserts, nil, obs)
+func (e *Executor) finalCheck(ctx context.Context, po *PlanOutcome, obs *Observation) []*AssertionResult {
+	set := e.evalSet(ctx, "", true, po.Outcome.Name, po.Outcome.Assert, po.Asserts, nil, obs)
 	for _, r := range set.Assertions {
 		e.emitAssertion("", r)
 	}
@@ -442,7 +442,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 			outputsErr = nil
 		}
 	} else {
-		set := e.evalSet(SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs)
+		set := e.evalSet(ctx, ps.Step.ID, true, SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs)
 		sr.Assertions = set.Assertions
 		for _, r := range set.Assertions {
 			e.emitAssertion(ps.Step.ID, r)
@@ -500,7 +500,9 @@ func (ps *PlanStep) implicitCheck() *Action {
 // evalSet evaluates a set of assertions against obs: the step's own,
 // with its action's implicit check when implicit is not nil, or an
 // outcome's. Its results are tagged with the outcome they belong to.
-func (e *Executor) evalSet(name string, calls []*procedure.Call, asserts []*Assertion, implicit *Action, obs *Observation) SetEvaluation {
+// step is the step whose observation it is, and wait says live
+// assertions may poll until their own timeouts.
+func (e *Executor) evalSet(ctx context.Context, step string, wait bool, name string, calls []*procedure.Call, asserts []*Assertion, implicit *Action, obs *Observation) SetEvaluation {
 	set := SetEvaluation{Set: name, Passed: true, Assertions: []*AssertionResult{}}
 	outcome := name
 	if name == SetHappyPath {
@@ -526,6 +528,8 @@ func (e *Executor) evalSet(name string, calls []*procedure.Call, asserts []*Asse
 			v = Verdict{Err: fmt.Errorf("resolving parameters: %w", err)}
 		case asserts[i] == nil:
 			v = Verdict{Err: fmt.Errorf("assertion type %s is not available", call.Type)}
+		case asserts[i].LiveEval != nil:
+			v = e.liveEval(ctx, asserts[i], LiveContext{Step: step, Observation: obs, Wait: wait}, params)
 		default:
 			v = asserts[i].Eval(obs, params)
 		}
@@ -665,4 +669,19 @@ func (e *Executor) redactedInputs() map[string]any {
 		out[k] = e.redactor.Value(v)
 	}
 	return out
+}
+
+// liveEval runs a live assertion, with the run's open sessions; a panic
+// is the assertion's error.
+func (e *Executor) liveEval(ctx context.Context, a *Assertion, live LiveContext, params Params) (v Verdict) {
+	defer func() {
+		if p := recover(); p != nil {
+			v = Verdict{Err: fmt.Errorf("internal error in assertion %s: %v", a.Name, p)}
+		}
+	}()
+	live.Session = func(string) (Session, bool) { return nil, false }
+	if sessions := e.sessions; sessions != nil {
+		live.Session = sessions.peek
+	}
+	return a.LiveEval(ctx, live, params)
 }

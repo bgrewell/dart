@@ -271,6 +271,15 @@ func jsonEquals() engine.Assertion {
 	}
 }
 
+// countBoundsGiven checks that json.count has equals, or min and max,
+// not both.
+func countBoundsGiven(p engine.Params) []engine.Problem {
+	if p.Has("equals") && (p.Has("min") || p.Has("max")) {
+		return []engine.Problem{{Param: "equals", Message: "give equals, or min and max, not both"}}
+	}
+	return nil
+}
+
 // jsonCount is json.count: how many values path matches.
 func jsonCount() engine.Assertion {
 	return engine.Assertion{
@@ -282,13 +291,12 @@ func jsonCount() engine.Assertion {
 			{Name: "max", Type: engine.ParamInt, Description: "The most matches."},
 			fromParam},
 		AnyOf: [][]string{{"equals", "min", "max"}},
+		// A bound given as a reference counts: it is resolved when the
+		// assertion is judged
+		Given: countBoundsGiven,
 		Check: func(p engine.Params) []engine.Problem {
 			if probs := checkFrom(p); probs != nil {
 				return probs
-			}
-			switch {
-			case p.Has("equals") && (p.Has("min") || p.Has("max")):
-				return []engine.Problem{{Param: "equals", Message: "give equals, or min and max, not both"}}
 			}
 			min, minErr := p.Int("min", 0)
 			max, maxErr := p.Int("max", math.MaxInt)
@@ -300,6 +308,9 @@ func jsonCount() engine.Assertion {
 		Eval: func(obs *engine.Observation, p engine.Params) engine.Verdict {
 			if !p.Has("equals") && !p.Has("min") && !p.Has("max") {
 				return engine.Verdict{Err: fmt.Errorf("json.count needs equals, min or max")}
+			}
+			if probs := countBoundsGiven(p); probs != nil {
+				return engine.Verdict{Err: fmt.Errorf("json.count: %s", probs[0].Message)}
 			}
 			query, matches, v, ok := selectFrom("json.count", obs, p)
 			if !ok {

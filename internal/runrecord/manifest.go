@@ -119,6 +119,9 @@ type Manifest struct {
 	// Sessions are the sessions a procedure's run opened; omitted when
 	// it opened none.
 	Sessions []ManifestSession `json:"sessions,omitempty"`
+	// Drivers are the interaction drivers the run started, such as the
+	// browser helper, with their versions; omitted when it started none.
+	Drivers []ManifestDriver `json:"drivers,omitempty"`
 	// Cases are a suite's cases, each with its own run record under
 	// cases/; files lists only the suite's own files.
 	Cases []ManifestCase `json:"cases,omitempty"`
@@ -142,6 +145,25 @@ type ManifestEnvironment struct {
 type ManifestSession struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
+}
+
+// ManifestDriver is a driver a run started: for the browser, Playwright,
+// with the Node it ran on, the helper protocol, the digest of DART's
+// helper and the browsers its sessions ran in.
+type ManifestDriver struct {
+	Name     string           `json:"name"`
+	Version  string           `json:"version"`
+	Package  string           `json:"package,omitempty"`
+	Runtime  string           `json:"runtime,omitempty"`
+	Protocol int              `json:"protocol,omitempty"`
+	Helper   string           `json:"helper_sha256,omitempty"`
+	Browsers []ManifestEngine `json:"browsers,omitempty"`
+}
+
+// ManifestEngine is a browser engine and its version.
+type ManifestEngine struct {
+	Engine  string `json:"engine"`
+	Version string `json:"version"`
 }
 
 // ManifestNode is a node of an environment.
@@ -274,6 +296,8 @@ type Meta struct {
 	// Environment is the run's environment, whose file must have been
 	// added with AddDefinition; nil when it has none.
 	Environment *EnvironmentMeta
+	// Drivers are the drivers the run started.
+	Drivers []ManifestDriver
 }
 
 // EnvironmentMeta is what the manifest says of a run's environment
@@ -302,6 +326,7 @@ func (r *Recorder) Finish(res *engine.RunResult, completion Completion, meta Met
 	for _, s := range res.Sessions {
 		m.Sessions = append(m.Sessions, ManifestSession{Name: s.Name, Kind: s.Kind})
 	}
+	m.Drivers = meta.Drivers
 	errs = append(errs, r.writeManifest(m, ""))
 	return errors.Join(errs...)
 }

@@ -265,7 +265,7 @@ Encode such a secret before it goes into a URL, or send it in a header.
 |---|---|
 | `0` | Every step passed, and the run ended with the expected outcome. |
 | `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
-| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
+| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. A run pre-flight refused only because its browser helper could not start (no Node, or no Playwright that will do) exits `5` instead, as nothing in the definition or its inputs is wrong; nothing ran either. |
 | `3` | `unclassified`: a decision point where nothing passed, or a script's claim or a manual step's answer reached an outcome whose assertions did not pass. |
 | `4` | `incomplete`: a manual step was blocked, because nobody could answer or no answer came in time. |
 | `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the environment could not be set up; the run was interrupted (Ctrl-C); or the run record could not be created or written. A run that would otherwise exit `0` exits `5` when its environment could not be cleaned up; a run that already failed keeps its code, and the cleanup failure is reported with it. |
@@ -296,14 +296,15 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── api/
 │   └── <step id>.json   each HTTP request a step sent, and its response
 ├── logs/
-│   └── <step id>.stderr.log   what a script step's script wrote on stderr
+│   ├── <step id>.stderr.log   what a script step's script wrote on stderr
+│   └── browser-helper.log     the browser helper's log, when a step used a browser
 └── files/
     └── <step id>/       files the step captured
 ```
 
 `files/` exists only when a step captured something, `logs/` only when a
-script wrote on stderr, and `api/` only when a step sent an HTTP
-request.
+script wrote on stderr or a step used a browser, and `api/` only when a
+step sent an HTTP request.
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -427,6 +428,15 @@ still fails the job.
   },
   "secrets": [],                      // the names of the secrets used, never their values
   "sessions": [{ "name": "app", "kind": "http" }],   // the sessions the run opened; left out when none
+  "drivers": [{                       // the drivers the run started; left out when none
+    "name": "playwright",
+    "version": "1.65.2",
+    "package": "playwright",          // or playwright-core
+    "runtime": "node 22.12.0",
+    "protocol": 1,                    // of DART's browser helper
+    "helper_sha256": "c97c…",
+    "browsers": [{ "engine": "chromium", "version": "140.0.7339.16" }]
+  }],
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
     "kind": "file",                   // record, definition, script, log, api or file
@@ -1351,7 +1361,8 @@ it means the process environment, so procedures use `os.*` for that.
 
 These are the types this build provides. `dart validate` checks their
 parameters; it warns about a type it does not know, and `dart run`
-refuses to run a procedure that uses one.
+refuses to run a procedure that uses one. The browser actions and
+assertions are under [Browser](#browser).
 
 ### `cli.exec`
 
@@ -1490,11 +1501,11 @@ reports it on any other.
 ## Sessions
 
 A session is something that steps share for the length of a run. This
-build has one type, `http`: an HTTP client whose cookie jar lasts from one
-step to the next, so a step can sign in and the steps after it call the
-application as the signed-in user. A procedure declares its sessions by
-name, and an `http.request` step names the one it runs in with
-`session:`.
+build has two types. `http` is an HTTP client whose cookie jar lasts from
+one step to the next, so a step can sign in and the steps after it call
+the application as the signed-in user. `browser` is a browser page, which
+the [browser steps](#browser) work through. A procedure declares its
+sessions by name, and a step names the one it runs in with `session:`.
 
 ```yaml
 sessions:
@@ -1572,10 +1583,239 @@ set of its own, so a case never inherits another's cookies, and cases
 stay independent, whatever order they run in.
 
 `dart validate` checks that every `session:` names a declared session or
-`http`, that it is the type the action needs, that the type exists, and
-its parameters. A `session:` cannot be a reference. A declared session no
-step uses is a warning. The `browser` type arrives in a later Phase 2 PR,
-with the browser actions; until then it is an error.
+a default one, `http` or `browser`, that it is the type the action or
+assertion needs, that the type exists, and its parameters. A `session:`
+cannot be a reference. A declared session no step uses is a warning. The
+names `http` and `browser` belong to the default sessions: a session
+declared with one of them must be of that type.
+
+## Browser
+
+Browser steps work through a web application's pages as a person would:
+they open pages, fill in forms, click, and check what the page shows.
+DART drives the browser with [Playwright](https://playwright.dev), through
+a small helper program it carries and runs with Node.
+
+```yaml
+sessions:
+  ui:
+    type: browser
+    base_url: "{{env.app_url}}"
+
+steps:
+  - id: open
+    title: Open the sign-in page
+    action: { type: browser.goto, session: ui, url: /login }
+    assert: [{ type: browser.title, contains: Sign in }]
+
+  - id: password
+    title: Enter the password
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Password }
+      value: "{{secret.admin_password}}"
+
+  - id: sign-in
+    title: Sign in
+    action:
+      type: browser.click
+      session: ui
+      target: { role: button, name: Sign in }
+    assert:
+      - type: browser.url
+        matches: /deployments$
+      - type: browser.visible
+        target: { role: heading, name: Deployments }
+```
+
+[`examples/procedures/browser-signin.yaml`](../examples/procedures/browser-signin.yaml)
+signs in to the fixture app, creates a deployment through its form and
+checks the list shows it.
+
+### Setup
+
+Browser steps need, on the machine DART runs on:
+
+- **Node 20 or later**: `node` on the `PATH`, or the one `DART_NODE`
+  names.
+- **Playwright 1.65 or later**, with the browsers it runs. DART is tested
+  with Playwright 1.65.x; a newer one is used, with a note in the
+  helper's log, and an older one is refused, naming the minimum.
+
+Playwright is not part of DART. Install it in a directory of its own and
+point `DART_PLAYWRIGHT_DIR` at it:
+
+```sh
+mkdir -p ~/dart-playwright && cd ~/dart-playwright
+npm init -y && npm i playwright@1.65.2
+npx playwright install chromium        # and firefox, webkit if you use them
+export DART_PLAYWRIGHT_DIR=~/dart-playwright
+```
+
+DART looks for Playwright (the `playwright` package, or
+`playwright-core`) in `DART_PLAYWRIGHT_DIR`'s `node_modules`, then as
+Node would from the procedure's directory and from the working
+directory, so a project that already has Playwright needs no setting.
+Without it, a run with a browser step is refused in pre-flight, before
+its first step, with exit `5`: `browser steps need Node and Playwright:
+install with npm i playwright and npx playwright install chromium, or
+set DART_PLAYWRIGHT_DIR`. A Node or Playwright too old is refused the
+same way.
+
+**Nothing else needs Node.** `dart validate` checks browser steps without
+it, and a run with no browser step never starts it. A run with one, a
+browser session or a `playwright:` script, starts one helper in
+pre-flight, which checks Node and finds Playwright and its version; in
+`dart test`, each such case's pre-flight does. The helper holds all the
+run's browser sessions, launching a browser when a session opens, and stops it when the run ends, with every browser it started:
+on Ctrl-C and timeouts too, as it stops [scripts](#timeouts-and-killing),
+with `SIGTERM`, then `SIGKILL`. In an air-gapped site, install Playwright
+and its browsers from a local mirror (`PLAYWRIGHT_BROWSERS_PATH` says
+where the browsers are), or run them elsewhere and `connect` to them.
+
+`script.playwright` steps, which arrive later, will run TypeScript
+directly, which needs Node 22.6 or later; the minimum for browser steps
+may rise to that then.
+
+### Browser sessions
+
+A browser session is a page, in a browser context of its own: its own
+cookies and storage, from first step to last. Every procedure has a
+default browser session called `browser`, which a browser step or
+assertion uses when it names none; declare one, by that name or another,
+to set its parameters. Two sessions are two independent pages, signed in
+as different users if need be.
+
+| Parameter | Meaning |
+|---|---|
+| `engine` | `chromium` (default), `firefox` or `webkit`. |
+| `headless` | Run without a window (default `true`). `false` shows the browser, to watch a run. |
+| `base_url` | An absolute `http` or `https` URL that `browser.goto`'s relative URLs resolve against, as [an `http` session's](#sessions) do. |
+| `viewport` | The page's size: `{ width: 1280, height: 720 }`. |
+| `locale` | The browser's locale, such as `en-GB`. |
+| `timezone` | The browser's time zone, such as `Europe/London`. |
+| `connect` | A Playwright browser server's `ws://` or `wss://` endpoint: the session's browser runs there, and nothing is launched here. Start one with `npx playwright run-server`, of the same Playwright version. |
+
+Parameters can use references, checked in pre-flight and applied when
+the session opens, as for `http` sessions. A session opens when a step
+first uses it, and closes when the run ends.
+
+### Targets
+
+A browser step finds the element it acts on, and an assertion the one it
+looks at, by a `target`: exactly one locator.
+
+| Locator | Finds |
+|---|---|
+| `role`, with `name` | An element by its accessible role and name: `{ role: button, name: Save }`, `{ role: link, name: Deploy }`, `{ role: heading, name: Deployments }`. The best choice: it is what a person, or a screen reader, sees. |
+| `label` | A form field by its label: `{ label: Password }`. |
+| `text` | An element by its text: `{ text: Deployment created }`. |
+| `placeholder` | A field by its placeholder: `{ placeholder: Search }`. |
+| `testid` | An element by its `data-testid` attribute: `{ testid: user }`. |
+| `css` | A CSS selector, the escape hatch: `{ css: "tr[data-testid=deployment] td:first-child" }`. |
+
+`name`, `label`, `text` and `placeholder` match case-insensitively, as a
+substring; `exact: true` makes them match the whole text, case and all.
+Values can use references: `{ role: cell, name: "{{input.name}}", exact:
+true }`. An action acts on exactly one element: a target that matches
+several is an error that says so.
+
+Actions wait for their target, as Playwright does: until it is attached,
+visible, stable and enabled, up to the step's `timeout` (default `30s`).
+There are no fixed sleeps.
+
+### Actions
+
+Every browser action takes `session` (default `browser`) and `timeout`
+(default `30s`). Its result records the page's URL and title after the
+action, and how long it took.
+
+| Action | Parameters | Does |
+|---|---|---|
+| `browser.goto` | `url` | Opens the URL; a relative one resolves against the session's `base_url`, and without one is an error. Waits for the page to load. |
+| `browser.click` | `target` | Clicks the target, and waits for any page it opens to load. |
+| `browser.fill` | `target`, `value` | Fills the target, an input or text area, with `value`, replacing what was there. |
+| `browser.select` | `target`, and `value` or `values` | Selects an option of the target, a `select`, by value or label; `values`, a list, selects several. |
+| `browser.press` | `key`, `target` | Presses a key, as Playwright names it (`Enter`, `Tab`, `Control+A`), in the target or, without one, the page. |
+| `browser.check` | `target` | Checks a checkbox or radio button. |
+| `browser.uncheck` | `target` | Unchecks a checkbox. |
+| `browser.read` | `target`, and `property` or `attribute` | Reads the target's visible text (`property: text`, the default), its value (`property: value`), or an attribute (`attribute: href`; `null` when it has none) into the document `{"value": ...}`, for `outputs` and `json.*` assertions. |
+
+```yaml
+- id: read-id
+  title: Read the new deployment's ID
+  action:
+    type: browser.read
+    target: { css: "tr:has(td:text-is('{{input.name}}')) td:first-child" }
+  outputs:
+    id: $.value
+```
+
+### Browser assertions
+
+Browser assertions look at the page as it is now, not at what the action
+returned, so they can go on any step: after an `http.request`, a
+`cli.exec` or a script, to check what the application shows. They look
+at the page of the session they name with `session:`, else the step's
+own browser session, else `browser`. A session no step has used has no
+page yet, and the assertion is an error: it never opens a browser.
+
+| Assertion | Parameters | Passes when |
+|---|---|---|
+| `browser.visible` | `target` | Exactly one element matches the target, and it is visible. |
+| `browser.hidden` | `target` | No element matches the target, or the one that does is hidden. |
+| `browser.text` | `target`, one of `equals`, `contains`, `matches` | The target's visible text equals (leading and trailing space aside), contains, or matches the regular expression (RE2). |
+| `browser.value` | `target`, `equals` | The target's value, a field's, is `equals`. |
+| `browser.url` | one of `equals`, `contains`, `matches` | The page's URL does. |
+| `browser.title` | one of `equals`, `contains`, `matches` | The page's title does. |
+
+They are **live**: a page changes after an action, as it loads, renders
+or answers, so each looks again and again, every 100ms, until it passes
+or its `timeout` (default `5s`) ends, and then fails with what it last
+saw. That holds in a step's `assert:`, in a `then:` step and in the
+default outcome's final check. The assertions of a step run one after
+another, so a failing step takes up to its action's time plus `5s` for
+each browser assertion that fails, `15s` for three.
+
+At a [decision point](#outcomes-and-decisions) the decision does the
+waiting: every round looks at each browser assertion once, and the
+decision polls, every 500ms, until one set passes or its own `timeout`
+ends. An assertion's own `timeout` does not apply there, and `dart
+validate` warns of one.
+
+```yaml
+outcomes:
+  created: { default: true }
+  name-taken:
+    assert: [{ type: browser.visible, target: { role: alert } }]
+steps:
+  - id: create
+    title: Create the deployment
+    action: { type: browser.click, target: { role: button, name: Create } }
+    decide: { outcomes: [name-taken], timeout: 10s }
+    assert: [{ type: browser.url, matches: /deployments$ }]
+```
+
+### What is recorded
+
+- Each browser action's result: the session, the page's URL and title
+  after it, and its duration; for `browser.read`, the document.
+- Each assertion's expected and actual: `role button "Save" visible`,
+  `hidden`; `URL matching /deployments$`, the URL it saw.
+- `sessions` in `results.json` and `manifest.json`, and the
+  `session.opened` and `session.closed` events.
+- `drivers` in `manifest.json`: Playwright's version and package, the
+  Node it ran on, the helper's protocol and digest, and each browser
+  engine and version the run's sessions used.
+- `logs/browser-helper.log`: the helper's log, redacted. It names each
+  operation and how long it took, never the values sent: what a step
+  fills in is not logged.
+
+A value filled in from a secret is never recorded: it is not in the
+results, and an error that echoes a target or value is redacted like any
+other. Screenshots, traces and the browser's console come in a later
+release.
 
 ## Suites
 

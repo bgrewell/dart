@@ -221,7 +221,8 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		reportDefinitionErrors(envIssues, f.format, stdout)
 		return exitcode.Usage
 	}
-	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer}, env))
+	host := newBrowserHost(env)
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer, Browser: host}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -256,7 +257,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	prep := prepareRun(runRequest{
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
-		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe,
+		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe, browser: host,
 	})
 	switch {
 	case prep.dirErr != nil:
@@ -269,6 +270,9 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran; the refused run is recorded in %s\n", strings.ReplaceAll(prep.refusal, "\n", "\ndart run: "), prep.result.RunDir)
 		if prep.recordErr != nil {
 			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", prep.recordErr)
+		}
+		if prep.infra {
+			return exitcode.Infrastructure
 		}
 		return exitcode.Usage
 	}
@@ -393,6 +397,8 @@ type runRequest struct {
 	// sharedEnv is set when a suite sets the environment up and cleans it
 	// up, around every case
 	sharedEnv bool
+	// browser gives the run its browser helper; nil when it has none
+	browser *browserHost
 }
 
 // preparedRun is a run ready to start, or why it cannot.
@@ -404,7 +410,11 @@ type preparedRun struct {
 	dirErr error
 	// refusal is pre-flight's report of why the run cannot start; the
 	// refused run is recorded, with result
-	refusal   string
+	refusal string
+	// infra is set when the refusal is the browser helper's alone: Node
+	// or Playwright missing or too old, which no fix to the definition
+	// or its inputs mends
+	infra     bool
 	result    *engine.RunResult
 	recordErr error
 }
@@ -443,11 +453,26 @@ func prepareRun(req runRequest) preparedRun {
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv}
-	if err := errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
-		msg := req.redactor.String(err.Error())
+	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser}
+	err = errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver))
+	// A run that uses a browser starts its helper now, so that a missing
+	// Node or Playwright refuses it before anything runs; the helper then
+	// serves the run. Browsers launch when a session opens
+	var browserErr error
+	if req.browser != nil {
+		req.browser.begin(filepath.Dir(req.doc.Path))
+		if engine.UsesBrowser(proc, req.reg) {
+			browserErr = req.browser.start()
+		}
+	}
+	if err != nil || browserErr != nil {
+		msg := req.redactor.String(errors.Join(err, browserErr).Error())
+		var endErr error
+		if req.browser != nil {
+			setup.meta.Drivers, endErr = req.browser.end(rec)
+		}
 		result, recordErr := recordRefused(setup, msg)
-		return preparedRun{setup: setup, refusal: msg, result: result, recordErr: recordErr}
+		return preparedRun{setup: setup, refusal: msg, infra: err == nil, result: result, recordErr: errors.Join(redactedErr(req.redactor, endErr), recordErr)}
 	}
 	return preparedRun{setup: setup}
 }
@@ -501,6 +526,8 @@ type runSetup struct {
 	shared      bool
 	// onEvent, when set, sees each event after it is recorded
 	onEvent func(engine.Event)
+	// browser gives the run its browser helper; nil when it has none
+	browser *browserHost
 }
 
 // executeRun runs the plan and finishes its record, whatever happens: a
@@ -514,6 +541,12 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	var seen []*engine.StepResult
 	errs := []error{}
 	finish := func(r *engine.RunResult, completion runrecord.Completion) {
+		if s.browser != nil {
+			// The run's sessions are closed: the helper ends with the run
+			drivers, err := s.browser.end(rec)
+			s.meta.Drivers = drivers
+			errs = append(errs, err)
+		}
 		if !s.shared {
 			errs = append(errs, s.environment.write(rec))
 		}

@@ -117,7 +117,7 @@ steps:
 			},
 		},
 		{
-			name: "the browser type arrives later",
+			name: "a type the catalog does not know",
 			src: procedureWith(`sessions:
   ui: { type: browser }
 steps:
@@ -125,7 +125,7 @@ steps:
 `),
 			want: []string{
 				`p.yaml:6:3: warning: session "ui" is declared but no step uses it`,
-				`p.yaml:6:15: error: session "ui": the browser session type arrives in a later Phase 2 PR, with the browser actions`,
+				`p.yaml:6:15: error: session "ui" has unknown type "browser" (this build provides http, ws)`,
 			},
 		},
 		{
@@ -285,7 +285,6 @@ steps:
 	_, issues := Check([]string{filepath.Join(dir, "p.yaml")})
 	assert.Equal(t, []string{
 		`p.yaml:7:3: warning: session "ui" is declared but no step uses it`,
-		`p.yaml:7:15: error: session "ui": the browser session type arrives in a later Phase 2 PR, with the browser actions`,
 		`p.yaml:10:63: error: step "b" uses session "nope", which the procedure does not declare under sessions: (it can name api, http, ui)`,
 	}, messages(dir, issues))
 }

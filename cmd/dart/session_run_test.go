@@ -213,7 +213,6 @@ steps:
 	assert.Equal(t, 2, code, text)
 	for _, want := range []string{
 		`p.yaml:6:22: error: session "web" (http): base_url "/relative" must be an absolute http or https URL`,
-		`p.yaml:7:15: error: session "ui": the browser session type arrives in a later Phase 2 PR, with the browser actions`,
 		`p.yaml:10:54: error: step "b" uses session "wbe", which the procedure does not declare under sessions: (it can name http, ui, web)`,
 	} {
 		assert.Contains(t, text, want)

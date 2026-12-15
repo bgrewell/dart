@@ -21,6 +21,15 @@ type SessionCatalog interface {
 	ActionSession(action string) string
 }
 
+// AssertionSessionCatalog is implemented by a SessionCatalog whose
+// assertions can name a session, as browser assertions name the page they
+// look at.
+type AssertionSessionCatalog interface {
+	// AssertionSession returns the session type an assertion's session
+	// parameter names, or "" when the assertion reads no session.
+	AssertionSession(assertion string) string
+}
+
 // sessions checks the procedure's sessions and the steps that use them.
 func (v *procValidator) sessions() {
 	sc, _ := v.catalog.(SessionCatalog)
@@ -28,12 +37,8 @@ func (v *procValidator) sessions() {
 		if s.Type == "" {
 			continue // the parser reports it
 		}
-		if msg, later := laterSessionTypes[s.Type]; later {
-			v.errorf(s.TypePos, "session %q: %s", s.Name, msg)
-			continue
-		}
-		if s.Name == DefaultSession && s.Type != SessionTypeHTTP {
-			v.errorf(s.TypePos, "session %q is of type %s, but the name %s is the default HTTP session's: declare it as type %s, or use another name", s.Name, s.Type, DefaultSession, SessionTypeHTTP)
+		if typ, isDefault := DefaultSessions[s.Name]; isDefault && s.Type != typ {
+			v.errorf(s.TypePos, "session %q is of type %s, but the name %s is the default %s session's: declare it as type %s, or use another name", s.Name, s.Type, s.Name, defaultSessionLabel[typ], typ)
 			continue
 		}
 		if sc == nil {
@@ -60,44 +65,20 @@ func (v *procValidator) sessions() {
 		if st.Script != nil && st.Script.Session != "" {
 			used[st.Script.Session] = true
 		}
-		c := st.Action
-		if c == nil {
-			continue
-		}
-		raw, ok := c.Params[SessionParam]
-		if !ok {
-			continue
-		}
-		pos := c.ParamPos(SessionParam)
-		name, isString := raw.(string)
-		switch {
-		case !isString || name == "":
-			// The action's own parameter check reports the wrong type,
-			// or an action that takes no session
-			continue
-		case HasReferences(name):
-			v.errorf(pos, "step %q: session must name a session the procedure declares; it cannot be a reference", st.ID)
-			continue
-		}
-		used[name] = true
-		decl := v.proc.Session(name)
-		typ := SessionTypeHTTP // the default session's
-		if decl == nil {
-			if name != DefaultSession {
-				v.errorf(pos, "step %q uses session %q, which the procedure does not declare under sessions: (%s)", st.ID, name, v.sessionNames())
-				continue
+		if c := st.Action; c != nil {
+			want := ""
+			if sc != nil {
+				want = sc.ActionSession(c.Type)
 			}
-		} else {
-			typ = decl.Type
+			v.callSession(sc, used, c, want, fmt.Sprintf("step %q", st.ID), fmt.Sprintf("action %s runs in", c.Type))
 		}
-		if sc == nil || typ == "" {
-			continue
+		for _, a := range st.Assert {
+			v.assertionSession(sc, used, a, fmt.Sprintf("step %q", st.ID))
 		}
-		if _, known := sc.SessionType(typ); !known {
-			continue // reported with the session
-		}
-		if want := sc.ActionSession(c.Type); want != "" && want != typ {
-			v.errorf(pos, "step %q: action %s runs in %s session, but session %q is of type %s", st.ID, c.Type, article(want), name, typ)
+	}
+	for _, o := range v.proc.Outcomes {
+		for _, a := range o.Assert {
+			v.assertionSession(sc, used, a, fmt.Sprintf("outcome %q", o.Name))
 		}
 	}
 	for _, s := range v.proc.Sessions {
@@ -107,16 +88,79 @@ func (v *procValidator) sessions() {
 	}
 }
 
-// sessionNames lists what a step's session can name, for messages.
-func (v *procValidator) sessionNames() string {
+// assertionSession checks the session an assertion names, when its type
+// reads one.
+func (v *procValidator) assertionSession(sc SessionCatalog, used map[string]bool, c *Call, where string) {
+	ac, ok := sc.(AssertionSessionCatalog)
+	if !ok {
+		return
+	}
+	if want := ac.AssertionSession(c.Type); want != "" {
+		v.callSession(sc, used, c, want, where, fmt.Sprintf("assertion %s reads", c.Type))
+	}
+}
+
+// callSession checks the session a call names: a literal name of a
+// session the procedure declares, or of a default session, of the type
+// the call needs, want. A browser call that names none uses the default
+// browser session; any other uses no session.
+func (v *procValidator) callSession(sc SessionCatalog, used map[string]bool, c *Call, want, where, verb string) {
+	raw, ok := c.Params[SessionParam]
+	pos := c.ParamPos(SessionParam)
+	if !ok {
+		if want != SessionTypeBrowser {
+			return
+		}
+		raw, pos = DefaultBrowserSession, c.Pos
+	}
+	name, isString := raw.(string)
+	switch {
+	case !isString || name == "":
+		// The call's own parameter check reports the wrong type, or a
+		// call that takes no session
+		return
+	case HasReferences(name):
+		v.errorf(pos, "%s: session must name a session the procedure declares; it cannot be a reference", where)
+		return
+	}
+	used[name] = true
+	decl := v.proc.Session(name)
+	typ, isDefault := DefaultSessions[name]
+	if decl == nil {
+		if !isDefault {
+			v.errorf(pos, "%s uses session %q, which the procedure does not declare under sessions: (%s)", where, name, v.sessionNames(want))
+			return
+		}
+	} else {
+		typ = decl.Type
+	}
+	if sc == nil || typ == "" {
+		return
+	}
+	if _, known := sc.SessionType(typ); !known {
+		return // reported with the session
+	}
+	if want != "" && want != typ {
+		v.errorf(pos, "%s: %s %s session, but session %q is of type %s", where, verb, article(want), name, typ)
+	}
+}
+
+// sessionNames lists what a call needing a session of type want can
+// name, for messages: the declared sessions, and the default session of
+// that type, or the HTTP one when want is "".
+func (v *procValidator) sessionNames(want string) string {
+	def := DefaultSession
+	if want == SessionTypeBrowser {
+		def = DefaultBrowserSession
+	}
 	names := []string{}
 	hasDefault := false
 	for _, s := range v.proc.Sessions {
 		names = append(names, s.Name)
-		hasDefault = hasDefault || s.Name == DefaultSession
+		hasDefault = hasDefault || s.Name == def
 	}
 	if !hasDefault {
-		names = append(names, DefaultSession)
+		names = append(names, def)
 	}
 	sort.Strings(names)
 	return fmt.Sprintf("it can name %s", strings.Join(names, ", "))
