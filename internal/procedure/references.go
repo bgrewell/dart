@@ -36,6 +36,10 @@ type refScope struct {
 	visible map[string]*Step
 	// self is the step the value belongs to, if any.
 	self *Step
+	// decidedAt names the earliest step that decides the outcome a value
+	// belongs to, when it is in an outcome; later main steps have not run
+	// when the outcome is reached.
+	outcome, decidedAt string
 }
 
 // references checks every {{...}} reference in the procedure.
@@ -58,16 +62,40 @@ func (v *procValidator) references() {
 		main[s.ID] = s
 	}
 	for _, o := range p.Outcomes {
-		scope := refScope{where: "outcome " + quote(o.Name), proc: p, visible: copySteps(main)}
+		// An outcome sees the main steps up to and including the earliest
+		// step that decides it, whose action has run. One no step decides
+		// is unreachable, warned about elsewhere; it sees every main step.
+		seen, decidedAt := main, ""
+		if first := v.earliestDecider(o.Name); first >= 0 {
+			decidedAt = p.Steps[first].ID
+			seen = map[string]*Step{}
+			for _, s := range p.Steps[:first+1] {
+				seen[s.ID] = s
+			}
+		}
+		scope := refScope{where: "outcome " + quote(o.Name), proc: p, visible: copySteps(seen), outcome: o.Name, decidedAt: decidedAt}
 		for _, a := range o.Assert {
 			scanReferences(v.reporter, a.Node, scope)
 		}
-		visible := copySteps(main)
+		visible := copySteps(seen)
 		for _, s := range o.Then {
-			scanReferences(v.reporter, s.node, refScope{where: "step " + quote(s.ID), proc: p, visible: copySteps(visible), self: s})
+			scanReferences(v.reporter, s.node, refScope{where: "step " + quote(s.ID), proc: p, visible: copySteps(visible), self: s, outcome: o.Name, decidedAt: decidedAt})
 			visible[s.ID] = s
 		}
 	}
+}
+
+// earliestDecider returns the index of the first main step whose decide:
+// lists outcome, or -1 when none does.
+func (v *procValidator) earliestDecider(outcome string) int {
+	for i, s := range v.proc.Steps {
+		for _, d := range v.deciders[outcome] {
+			if d == s {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func copySteps(m map[string]*Step) map[string]*Step {
@@ -179,6 +207,10 @@ func checkStepsReference(rest string, scope refScope) string {
 	step := scope.visible[id]
 	if step == nil {
 		if stepExists(scope.proc, id) {
+			if scope.decidedAt != "" {
+				return "the steps namespace refers to step " + quote(id) + ", which does not run before outcome " +
+					quote(scope.outcome) + " is reached: its earliest decision point is step " + quote(scope.decidedAt)
+			}
 			return "the steps namespace refers to step " + quote(id) + ", which does not run before this point"
 		}
 		return "the steps namespace refers to step " + quote(id) + ", which does not exist"

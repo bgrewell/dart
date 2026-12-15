@@ -46,6 +46,7 @@ var invalidCases = []invalidCase{
 	{"multi-document.yaml", 9, `a definition file holds one YAML document`, false},
 	{"nested-extension-key.yaml", 9, `unknown key "x-note" in the step`, true},
 	{"no-default.yaml", 6, `no outcome is the default`, false},
+	{"outcome-later-output.yaml", 14, `{{steps.persist.outputs.id}} in step "check-left-behind": the steps namespace refers to step "persist", which does not run before outcome "quota-exceeded" is reached: its earliest decision point is step "create"`, false},
 	{"outcome-without-assertions.yaml", 7, `outcome "broken" has no assertions, but action step "go" decides it`, false},
 	{"requires-cycle", 6, `requires cycle: cycle.a -> cycle.b -> cycle.a`, false},
 	{"reserved-outcome.yaml", 7, `outcome name "unclassified" is reserved`, true},

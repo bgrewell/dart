@@ -259,9 +259,12 @@ inside the braces are allowed.
 "Earlier" means different things in different places:
 
 - **A main step** can use the outputs of the main steps before it.
-- **An outcome's assertions** can use the outputs of any main step.
-- **A `then:` step** can use the outputs of any main step, and of the
-  `then:` steps before it in the same outcome.
+- **An outcome's assertions and `then:` steps** can use the outputs of the
+  main steps up to and including the earliest step whose `decide:` lists
+  that outcome. Later main steps have not run when the outcome is reached.
+  An outcome no step decides can use any main step's outputs.
+- **A `then:` step** can also use the outputs of the `then:` steps before
+  it in the same outcome.
 
 Any other namespace is an error.
 

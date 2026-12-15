@@ -1,0 +1,24 @@
+version: 1
+kind: procedure
+id: refs.outcome-later
+title: An outcome uses an output from after its decision point
+outcomes:
+  done: { default: true }
+  quota-exceeded:
+    assert: [{ type: browser.visible, target: { text: Limit reached } }]
+    then:
+      - id: check-left-behind
+        title: Check what was left behind
+        action:
+          type: http.request
+          url: "{{env.api_url}}/deployments/{{steps.persist.outputs.id}}"
+steps:
+  - id: create
+    title: Create
+    action: { type: browser.click, target: { role: button, name: Create } }
+    decide: [quota-exceeded]
+    assert: [{ type: browser.url, matches: /done }]
+  - id: persist
+    title: Persist
+    action: { type: http.request, url: "{{env.api_url}}/deployments" }
+    outputs: { id: $.id }

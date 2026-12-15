@@ -256,7 +256,7 @@ steps:
 			},
 		},
 		{
-			name: "references see earlier steps, then: steps see main steps and earlier then: steps",
+			name: "references see earlier steps; outcomes see the deciding step and earlier then: steps",
 			src: procedureWith(`inputs:
   name: { type: string }
 outcomes:
@@ -268,7 +268,7 @@ outcomes:
     then:
       - id: t1
         title: T1
-        action: { type: http.request, url: "{{steps.b.outputs.id}}" }
+        action: { type: http.request, url: "{{steps.a.outputs.code}}" }
         outputs: { left: $.left }
       - id: t2
         title: T2
@@ -285,6 +285,41 @@ steps:
     action: { type: http.request, url: "/{{steps.a.outputs.code}}" }
     outputs: { id: $.id }
 `),
+		},
+		{
+			name: "an outcome sees main steps only up to its earliest decision point",
+			src: procedureWith(`outcomes:
+  ok: { default: true, assert: [{ type: output.equals, value: "{{steps.c.outputs.z}}" }] }
+  full:
+    assert: [{ type: http.status, value: "{{steps.c.outputs.z}}" }]
+    then:
+      - id: t
+        title: T
+        action: { type: http.request, url: "{{steps.a.outputs.x}}/{{steps.b.outputs.y}}" }
+  spare:
+    assert: [{ type: http.status, value: "{{steps.c.outputs.z}}" }]
+steps:
+  - id: a
+    title: A
+    action: { type: http.request }
+    outputs: { x: $.x }
+  - id: b
+    title: B
+    action: { type: http.request }
+    outputs: { y: $.y }
+    decide: [full]
+    assert: [{ type: http.status, value: 200 }]
+  - id: c
+    title: C
+    action: { type: http.request }
+    outputs: { z: $.z }
+    decide: [full]
+    assert: [{ type: http.status, value: 201 }]
+`),
+			want: []string{
+				`p.yaml:8:43: error: {{steps.c.outputs.z}} in outcome "full": the steps namespace refers to step "c", which does not run before outcome "full" is reached: its earliest decision point is step "b"`,
+				`p.yaml:13:3: warning: outcome "spare" is never reached: no step's decide lists it`,
+			},
 		},
 		{
 			name: "reference errors name the namespace",
