@@ -60,4 +60,6 @@ type Event struct {
 	Procedure string
 	// Attempt is a script.attempt event's try, counted from 1.
 	Attempt int
+	// Session names the session a session event concerns.
+	Session string
 }

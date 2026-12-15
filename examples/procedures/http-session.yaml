@@ -1,0 +1,105 @@
+# A procedure that signs in to a web application and then calls its API
+# with the session cookie the sign-in set. The steps share the session
+# "app": an HTTP client whose cookie jar lasts from one step to the next,
+# whose relative URLs resolve against its base_url.
+#
+# It runs against the fixture app (examples/fixture-app), started by
+# hand with an admin password:
+#
+#   make fixture-app
+#   umask 077; pw=$(openssl rand -hex 12)
+#   FIXTURE_ADMIN_PASSWORD=$pw bin/fixture-app --listen 127.0.0.1:8088 --data /tmp/fixture-data.json &
+#   DART_SECRET_FIXTURE_ADMIN_PASSWORD=$pw dart run examples/procedures/http-session.yaml \
+#     --env-value app_url=http://127.0.0.1:8088
+#
+# The password is sent as a form field as written, so it must be URL-safe,
+# as a hex one is.
+version: 1
+kind: procedure
+
+id: examples.http-session
+title: Sign in, then call the API as the signed-in user
+description: >
+  Signs in through the login form, checks with the session cookie who is
+  signed in, checks that the same call outside the session is refused, and
+  signs out again.
+
+inputs:
+  username:
+    type: string
+    description: The user to sign in as
+    default: admin
+
+sessions:
+  app:
+    type: http
+    base_url: "{{env.app_url}}"
+    timeout: 10s
+
+steps:
+  - id: sign-in
+    title: Sign in through the login form
+    action:
+      type: http.request
+      session: app
+      method: POST
+      url: /login
+      headers:
+        Content-Type: application/x-www-form-urlencoded
+      body: "username={{input.username}}&password={{secret.fixture_admin_password}}"
+    assert:
+      # The sign-in redirects to the deployments page, which the session
+      # follows with its new cookie
+      - type: http.status
+        value: 200
+
+  - id: whoami
+    title: Ask the API who is signed in
+    action:
+      type: http.request
+      session: app
+      url: /api/whoami
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: $.user
+        value: "{{input.username}}"
+    outputs:
+      user: $.user
+      status:
+        path: $.status
+        from: response
+      content_type:
+        path: "$.headers['Content-Type']"
+        from: response
+
+  - id: outside-the-session
+    title: Check the same call without the session is refused
+    action:
+      type: http.request
+      url: "{{env.app_url}}/api/whoami"
+    assert:
+      - type: http.status
+        value: 401
+
+  - id: sign-out
+    title: Sign out
+    action:
+      type: http.request
+      session: app
+      method: POST
+      url: /logout
+    assert:
+      - type: http.status
+        value: 200
+
+  - id: signed-out
+    title: Check the session is signed out
+    action:
+      type: http.request
+      session: app
+      url: /api/whoami
+    assert:
+      - type: http.status
+        value: 401

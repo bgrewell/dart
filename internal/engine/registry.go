@@ -70,6 +70,9 @@ type StepContext struct {
 	// Logs stores the step's logs, such as a script's stderr. It is nil
 	// when the run keeps no record.
 	Logs LogSink
+	// Session returns the run's session called name, opening it on
+	// first use. It is nil when the run has no sessions.
+	Session func(ctx context.Context, name string) (Session, error)
 	// Attempt, when set, is told of each try of a script as soon as it
 	// ends, and whether it will be tried again, so its event is written
 	// as the run goes.
@@ -94,7 +97,10 @@ type Action struct {
 	// Observes is the observation kind the action returns, such as "cli",
 	// which assertions can require.
 	Observes string
-	Run      ActionFunc
+	// Session is the session type the action's session parameter names,
+	// such as http; empty when the action runs in no session.
+	Session string
+	Run     ActionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
 	// Preflight checks parameters, as resolved before the run, against
@@ -153,11 +159,12 @@ type Verdict struct {
 type Registry struct {
 	actions    map[string]*Action
 	assertions map[string]*Assertion
+	sessions   map[string]*SessionKind
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{actions: map[string]*Action{}, assertions: map[string]*Assertion{}}
+	return &Registry{actions: map[string]*Action{}, assertions: map[string]*Assertion{}, sessions: map[string]*SessionKind{}}
 }
 
 // AddAction registers an action type.

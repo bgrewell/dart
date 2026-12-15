@@ -1,6 +1,10 @@
 package engine
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/bgrewell/dart/internal/procedure"
+)
 
 // Observation is what an action saw: a structured record for its kind,
 // and the JSON document the action produced, if any, which assertions and
@@ -78,12 +82,51 @@ func (a Attempt) MarshalJSON() ([]byte, error) {
 
 // HTTPRecord is an HTTP exchange.
 type HTTPRecord struct {
-	Method     string            `json:"method"`
-	URL        string            `json:"url"`
-	Status     int               `json:"status"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Body       string            `json:"body"`
-	DurationMS int64             `json:"duration_ms"`
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	// Session names the session the request was sent in, if any.
+	Session string            `json:"session,omitempty"`
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers,omitempty"`
+	// CookiesSet names the cookies a response in a session set, which
+	// the session keeps. Their values are never recorded, and a session's
+	// response headers leave Set-Cookie out.
+	CookiesSet []string `json:"cookies_set,omitempty"`
+	Body       string   `json:"body"`
+	DurationMS int64    `json:"duration_ms"`
+}
+
+// view returns the document an output with from: reads: the action's
+// JSON document when from is empty, or the named view of its result.
+func (o *Observation) view(from string) (any, bool) {
+	if o == nil {
+		return nil, false
+	}
+	switch from {
+	case "":
+		return o.Document, o.HasDocument
+	case procedure.OutputFromResponse:
+		if o.HTTP == nil {
+			return nil, false
+		}
+		return o.HTTP.responseView(o.Document, o.HasDocument), true
+	}
+	return nil, false
+}
+
+// responseView is an HTTP response as one document: its status, its
+// headers by canonical name, and its body, decoded when it is JSON and
+// as text otherwise. Numbers are float64, as in a decoded JSON body.
+func (h *HTTPRecord) responseView(doc any, hasDoc bool) any {
+	headers := make(map[string]any, len(h.Headers))
+	for k, v := range h.Headers {
+		headers[k] = v
+	}
+	body := any(h.Body)
+	if hasDoc {
+		body = doc
+	}
+	return map[string]any{"status": float64(h.Status), "headers": headers, "body": body}
 }
 
 // redacted returns a copy of o with secrets removed.

@@ -117,6 +117,36 @@ func TestListIsAnArray(t *testing.T) {
 }
 
 // browser follows a sign-in through the pages, with a cookie jar.
+func TestWhoami(t *testing.T) {
+	app, _ := newTestApp(t, 0, Config{})
+	login := do(app, "POST", "/login", url.Values{"username": {"admin"}, "password": {"pw"}}.Encode(),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	require.Equal(t, 303, login.Code)
+	cookies := login.Result().Cookies()
+	require.Len(t, cookies, 1)
+	tests := []struct {
+		name   string
+		cookie string
+		status int
+		body   string
+	}{
+		{"signed in", sessionCookie + "=" + cookies[0].Value, 200, `{"user":"admin"}`},
+		{"no cookie", "", 401, `{"error":"Sign in first"}`},
+		{"unknown session", sessionCookie + "=nope", 401, `{"error":"Sign in first"}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			header := map[string]string{}
+			if tc.cookie != "" {
+				header["Cookie"] = tc.cookie
+			}
+			rec := do(app, "GET", "/api/whoami", "", header)
+			assert.Equal(t, tc.status, rec.Code)
+			assert.JSONEq(t, tc.body, rec.Body.String())
+		})
+	}
+}
+
 func TestPages(t *testing.T) {
 	app, _ := newTestApp(t, 1, Config{})
 	srv := httptest.NewServer(app)

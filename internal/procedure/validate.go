@@ -105,6 +105,8 @@ func (v *procValidator) validate() {
 	v.decisions()
 	v.outcomeAssertions()
 	v.calls()
+	v.sessions()
+	v.outputViews()
 	if rc, ok := v.catalog.(ReadCatalog); ok {
 		*v.issues = append(*v.issues, ReadIssues(v.file, v.proc, rc)...)
 	}

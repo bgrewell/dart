@@ -114,6 +114,9 @@ type Manifest struct {
 	// Environment is the environment the run executed against; nil when
 	// it had none.
 	Environment *ManifestEnvironment `json:"environment,omitempty"`
+	// Sessions are the sessions a procedure's run opened; omitted when
+	// it opened none.
+	Sessions []ManifestSession `json:"sessions,omitempty"`
 	// Cases are a suite's cases, each with its own run record under
 	// cases/; files lists only the suite's own files.
 	Cases []ManifestCase `json:"cases,omitempty"`
@@ -131,6 +134,12 @@ type ManifestEnvironment struct {
 	Git         *Git           `json:"git,omitempty"`
 	Nodes       []ManifestNode `json:"nodes"`
 	CleanupMode string         `json:"cleanup_mode"`
+}
+
+// ManifestSession is a session a run opened.
+type ManifestSession struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
 // ManifestNode is a node of an environment.
@@ -288,6 +297,9 @@ func (r *Recorder) Finish(res *engine.RunResult, completion Completion, meta Met
 	m := r.baseManifest(completion, meta)
 	m.Kind, m.RunID, m.Procedure = RecordProcedure, res.RunID, res.Procedure
 	m.Started, m.Ended, m.Status, m.Outcome = res.Started.UTC(), res.Ended.UTC(), string(res.Status), res.Outcome
+	for _, s := range res.Sessions {
+		m.Sessions = append(m.Sessions, ManifestSession{Name: s.Name, Kind: s.Kind})
+	}
 	errs = append(errs, r.writeManifest(m, ""))
 	return errors.Join(errs...)
 }

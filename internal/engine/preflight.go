@@ -11,8 +11,8 @@ import (
 
 // Preflight checks, before anything runs, everything about the procedure
 // that does not depend on its steps: it resolves every input, env, secret
-// and os reference, in its steps, capture.files patterns, assertions and
-// outcomes, and runs each
+// and os reference, in its steps, capture.files patterns, assertions,
+// outcomes and the sessions its steps use, and runs each
 // action's Preflight check on its parameters as resolved, so a cli.exec
 // target that is not defined is reported up front. It returns every
 // problem together. Secrets it reads are registered with the resolver's
@@ -117,7 +117,33 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 		}
 		steps(fmt.Sprintf(" of outcome %q", o.Name), o.Then)
 	}
+	// A session's parameters are applied when it opens, but a reference
+	// that cannot resolve must stop the run before anything runs. One no
+	// step uses is never opened, so it is not checked.
+	used := usedSessions(proc)
+	for _, sess := range proc.Sessions {
+		if used[sess.Name] {
+			refs(sess.Params)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// usedSessions names the sessions the procedure's steps use: those their
+// actions' session parameters and their scripts name.
+func usedSessions(proc *procedure.Procedure) map[string]bool {
+	used := map[string]bool{}
+	for _, s := range proc.AllSteps() {
+		if s.Script != nil && s.Script.Session != "" {
+			used[s.Script.Session] = true
+		}
+		if s.Action != nil {
+			if name, ok := s.Action.Params[procedure.SessionParam].(string); ok && name != "" {
+				used[name] = true
+			}
+		}
+	}
+	return used
 }
 
 // unboundInput reports whether ref names an input the procedure declares

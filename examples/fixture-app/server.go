@@ -65,6 +65,7 @@ func NewApp(store *Store, cfg Config) (*App, error) {
 	a.mux.HandleFunc("GET /api/health", a.health)
 	a.mux.HandleFunc("GET /api/deployments", a.listDeployments)
 	a.mux.HandleFunc("POST /api/deployments", a.createDeployment)
+	a.mux.HandleFunc("GET /api/whoami", a.whoami)
 	a.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/deployments", http.StatusSeeOther)
 	})
@@ -114,6 +115,18 @@ func (a *App) health(w http.ResponseWriter, _ *http.Request) {
 
 func (a *App) listDeployments(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, a.store.List())
+}
+
+// whoami answers who the request's session cookie signs in: the user,
+// or 401 without a session. It lets an HTTP client check a cookie
+// session without reading HTML.
+func (a *App) whoami(w http.ResponseWriter, r *http.Request) {
+	u := a.user(r)
+	if u == "" {
+		writeError(w, http.StatusUnauthorized, "Sign in first")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"user": u})
 }
 
 // authorized reports whether r carries the write token.

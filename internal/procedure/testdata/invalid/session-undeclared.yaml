@@ -1,0 +1,13 @@
+version: 1
+kind: procedure
+id: sessions.undeclared
+title: A step names a session nobody declared
+sessions:
+  web: { type: http }
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, session: wbe, url: /x }
+  - id: again
+    title: Again
+    action: { type: http.request, session: web, url: /x }

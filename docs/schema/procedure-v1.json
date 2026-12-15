@@ -66,6 +66,12 @@
           "properties": { "decide_timeout": { "$ref": "#/$defs/duration" } },
           "additionalProperties": false
         },
+        "sessions": {
+          "description": "Named sessions that steps share, such as an HTTP client whose cookie jar lasts from step to step. A step names one with session:. The session http needs declaring only to configure it.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "$ref": "#/$defs/session" }
+        },
         "outcomes": {
           "type": "object",
           "minProperties": 1,
@@ -178,6 +184,35 @@
       "type": "array",
       "items": { "$ref": "#/$defs/call" }
     },
+    "session": {
+      "description": "A session: its type and that type's parameters. The browser type arrives in a later Phase 2 PR.",
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "http" } } },
+          "then": {
+            "properties": {
+              "type": true,
+              "base_url": { "type": "string", "description": "An absolute http or https URL that relative request URLs resolve against, as RFC 3986 resolves them." },
+              "headers": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+              "cookies": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }], "description": "Keep cookies from step to step (default true)." },
+              "insecure_tls": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }] },
+              "timeout": { "anyOf": [{ "$ref": "#/$defs/duration" }, { "$ref": "#/$defs/reference" }] }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "reference": {
+      "description": "A string holding a {{...}} reference, resolved when the run uses it.",
+      "type": "string",
+      "pattern": "\\{\\{"
+    },
     "step": {
       "type": "object",
       "required": ["id", "title"],
@@ -193,7 +228,20 @@
         "outputs": {
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
-          "additionalProperties": { "type": "string", "pattern": "^\\$" }
+          "additionalProperties": {
+            "anyOf": [
+              { "type": "string", "pattern": "^\\$" },
+              {
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                  "path": { "type": "string", "pattern": "^\\$" },
+                  "from": { "enum": ["response"], "description": "response reads an http.request step's whole response, {status, headers, body}, instead of its JSON document." }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
         },
         "capture": {
           "type": "object",

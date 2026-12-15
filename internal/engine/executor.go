@@ -27,6 +27,8 @@ type Executor struct {
 	event    func(Event)
 	// env is the environment the run executes against; nil for none.
 	env Environment
+	// sessions are the run's sessions, while it runs.
+	sessions *sessionSet
 }
 
 // ExecutorOption configures an Executor.
@@ -146,6 +148,15 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		setupFailed = res.Environment.Setup.Status != EnvPassed
 		stopped = setupFailed
 	}
+	// Sessions close after the steps and before the environment is
+	// cleaned up; this deferred close, registered after the
+	// environment's, runs first when the run panics
+	e.sessions = newSessionSet(plan.Sessions, e.resolver, e.redactor, e.emit)
+	defer func() {
+		if res.Sessions == nil {
+			res.Sessions = e.closeSessions()
+		}
+	}()
 	run := func(ps *PlanStep) *StepResult {
 		if stopped || ctx.Err() != nil {
 			e.skip(res, ps)
@@ -188,6 +199,7 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		res.Assertions = e.finalCheck(plan.Default, last)
 		e.emit(Event{Type: EventOutcomeReached, Outcome: res.Outcome})
 	}
+	res.Sessions = e.closeSessions()
 	if e.env != nil {
 		res.Environment.Cleanup = CleanupEnvironment(e.env, e.redactor, e.emit)
 	}
@@ -218,6 +230,16 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 	d := res.DurationMS
 	e.emit(Event{Type: EventRunFinished, Status: string(res.Status), DurationMS: &d, Message: res.Error, Outcome: res.Outcome})
 	return res
+}
+
+// closeSessions closes the run's sessions and returns those it opened, or
+// an empty list when it opened none.
+func (e *Executor) closeSessions() []*SessionResult {
+	opened := e.sessions.closeAll()
+	if len(opened) == 0 {
+		return []*SessionResult{}
+	}
+	return opened
 }
 
 // skip records a step that does not run.
@@ -336,6 +358,11 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 		sr.Mutates, sr.Destructive = m.Mutates, m.Destructive
 	}
 	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps)}
+	if sessions := e.sessions; sessions != nil {
+		step.Session = func(ctx context.Context, name string) (Session, error) {
+			return sessions.get(ctx, ps.Step.ID, name)
+		}
+	}
 	if ps.Step.Capture != nil {
 		patterns, err := e.capturePatterns(ps.Step.Capture.Files)
 		if err != nil {
@@ -601,11 +628,16 @@ func extractOutputs(ps *PlanStep, obs *Observation) (map[string]any, error) {
 	out := map[string]any{}
 	var errs []error
 	for _, o := range ps.Outputs {
-		if obs == nil || !obs.HasDocument {
+		doc, ok := obs.view(o.From)
+		if !ok {
+			if o.From != "" {
+				errs = append(errs, fmt.Errorf("output %s: %s produced no %s to read %s from", o.Name, ps.Action.Name, o.From, o.Path))
+				continue
+			}
 			errs = append(errs, fmt.Errorf("output %s: %s produced no JSON document to read %s from", o.Name, ps.Action.Name, o.Path))
 			continue
 		}
-		matches := o.Path.Select(obs.Document)
+		matches := o.Path.Select(doc)
 		switch len(matches) {
 		case 0:
 			errs = append(errs, fmt.Errorf("output %s: %s matched nothing in the document", o.Name, o.Path))

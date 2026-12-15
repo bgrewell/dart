@@ -61,6 +61,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: examples/fixture-app/negative/check.sh bin/dart "$RUNNER_TEMP/fixture-secrets.yaml" poc-artifacts/negative
 
+      # Phase 2 sessions: sign in to a fixture app of its own, then call
+      # its API with the session cookie
+      - name: Run the HTTP session example
+        if: ${{ !cancelled() }}
+        run: |
+          umask 077
+          pw=$(openssl rand -hex 12)
+          FIXTURE_ADMIN_PASSWORD="$pw" bin/fixture-app --listen 127.0.0.1:18090 --data "$RUNNER_TEMP/session-data.json" &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for i in $(seq 50); do curl -fs http://127.0.0.1:18090/api/health >/dev/null && break; sleep 0.1; done
+          DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/http-session.yaml \
+            --env-value app_url=http://127.0.0.1:18090 --artifacts-dir poc-artifacts/http-session
+
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app
         if: ${{ always() }}

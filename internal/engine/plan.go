@@ -22,6 +22,10 @@ type Plan struct {
 	// reached when the main steps finish.
 	Outcomes map[string]*PlanOutcome
 	Default  *PlanOutcome
+	// Sessions are the sessions the run can open, by name: the declared
+	// ones and, unless the procedure declares it, the default HTTP
+	// session.
+	Sessions map[string]*PlanSession
 }
 
 // PlanOutcome is an outcome ready to be decided and run.
@@ -58,6 +62,9 @@ type PlanStep struct {
 type PlanOutput struct {
 	Name string
 	Path *jsonpath.Path
+	// From is the view of the result Path reads; empty for the action's
+	// JSON document.
+	From string
 }
 
 // Compile turns a validated procedure into a plan. It refuses, before
@@ -72,7 +79,7 @@ func Compile(doc *procedure.Document, reg *Registry) (*Plan, procedure.Issues) {
 		c.errorf(procedure.Position{}, "this is a suite: run it with dart test")
 		return nil, c.issues
 	}
-	plan := &Plan{Procedure: proc, Outcomes: map[string]*PlanOutcome{}}
+	plan := &Plan{Procedure: proc, Outcomes: map[string]*PlanOutcome{}, Sessions: c.sessions(proc)}
 	// Outcomes always holds at least the implicit "success"
 	for _, o := range proc.Outcomes {
 		po := &PlanOutcome{Outcome: o}
@@ -120,6 +127,26 @@ type compiler struct {
 
 func (c *compiler) errorf(pos procedure.Position, format string, args ...any) {
 	c.issues = append(c.issues, procedure.Issue{File: c.doc.Path, Pos: pos, Severity: procedure.SeverityError, Message: fmt.Sprintf(format, args...)})
+}
+
+// sessions looks up the kinds of the procedure's sessions, and adds the
+// default HTTP session when the procedure does not declare it.
+func (c *compiler) sessions(proc *procedure.Procedure) map[string]*PlanSession {
+	out := map[string]*PlanSession{}
+	for _, s := range proc.Sessions {
+		k, ok := c.reg.LookupSessionKind(s.Type)
+		if !ok {
+			c.errorf(s.TypePos, "session %q: session type %s is not available in this build", s.Name, s.Type)
+			continue
+		}
+		out[s.Name] = &PlanSession{Name: s.Name, Kind: k, Params: s.Params}
+	}
+	if _, declared := out[procedure.DefaultSession]; !declared && proc.Session(procedure.DefaultSession) == nil {
+		if k, ok := c.reg.LookupSessionKind(procedure.SessionTypeHTTP); ok {
+			out[procedure.DefaultSession] = &PlanSession{Name: procedure.DefaultSession, Kind: k, Params: map[string]any{}}
+		}
+	}
+	return out
 }
 
 // assertion looks up an assertion type, or reports it missing and
@@ -177,7 +204,7 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 			c.errorf(out.Pos, "output %s of step %q: %v", out.Name, s.ID, err)
 			continue
 		}
-		ps.Outputs = append(ps.Outputs, PlanOutput{Name: out.Name, Path: path})
+		ps.Outputs = append(ps.Outputs, PlanOutput{Name: out.Name, Path: path, From: out.From})
 	}
 	return ps
 }

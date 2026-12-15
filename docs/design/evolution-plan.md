@@ -1120,8 +1120,8 @@ The following require investigation rather than premature commitment:
 | Procedure granularity | Small reusable operations versus larger user journeys, and how composition should work. |
 | State model | Scoped variables, named sessions, outputs, concurrency, and dependency isolation. |
 | Assertions | Typed predicates, eventual consistency, polling, and custom evaluators. |
-| Driver integration | Go-native adapters, subprocess bridges, external plugins, or a combination. |
-| Browser dependency | Which packaging route to support first for offline sites and CI, and whether alternatives to Playwright are needed. |
+| Driver integration | Go-native adapters, subprocess bridges, external plugins, or a combination. The browser driver is settled (21.3, browser driver integration); the general plugin question stays open. |
+| Browser dependency | Which packaging route to support first for offline sites and CI, and whether alternatives to Playwright are needed. How DART drives Playwright is settled (21.3, browser driver integration). |
 | Documentation rendering | Markdown dialect, templates, output location conventions, screenshot annotations, and authored-content integration. |
 | Artifact storage | Local filesystem initially; eventual remote or content-addressed storage, retention, and encryption. |
 | Safety | Secret providers, approval model, production policy enforcement, and artifact access controls. |
@@ -1138,6 +1138,7 @@ These follow-on questions were settled by the coordinator under Ben's go-ahead t
 | --- | --- |
 | Decision-point timeout | `decide:` takes a bare list or a map form, `decide: { outcomes: [quota-exceeded], timeout: 30s }`. A procedure-level `defaults.decide_timeout` applies otherwise, with a built-in default of 30s. |
 | Default outcome assertions | Allowed. They run once, after the last step, as the procedure's final check. |
+| Browser driver integration | A small Node helper bundled with DART, which DART runs with Playwright and talks to over stdio JSON. `browser.*` steps and `playwright:` scripts run in that one process and share one live page, in any engine (Chromium, Firefox, WebKit). It can launch a browser or connect to a remote Playwright browser server. Node and Playwright are needed on the DART host only for browser features; the Go module gains no dependency. Decided by Ben, 2026-12-15. |
 | Happy path at a decision point | DART polls the step's own assertions and the listed outcomes' assertions together until the timeout. The first to pass wins: the step's own assertions mean continue, an outcome's means that outcome. Neither within the timeout is `unclassified`. |
 | Failing `then:` steps | The run records both the reached outcome and a status. A failed `then:` check gives the reached outcome with status `failed`. A suite expectation is met only when the outcome matches and the status is `passed`. |
 | Cleanup after a terminal outcome | Configured cleanup runs after a terminal outcome exactly as it does after a failure or a successful run. |
