@@ -122,10 +122,12 @@ func (o *Observation) view(from string) (any, bool) {
 // responseView is an HTTP response as one document: its status, its
 // headers by canonical name, and its body, decoded when it is JSON and
 // as text otherwise. Numbers are float64, as in a decoded JSON body.
+// Headers that carry credentials are masked as in the record, as what an
+// output or assertion reads from the view is recorded.
 func (h *HTTPRecord) responseView(doc any, hasDoc bool) any {
 	headers := make(map[string]any, len(h.Headers))
 	for k, v := range h.Headers {
-		headers[k] = v
+		headers[k] = MaskHeader(k, v)
 	}
 	body := any(h.Body)
 	if hasDoc {
@@ -167,9 +169,10 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 		h := *o.HTTP
 		h.URL, h.Body = r.String(h.URL), r.String(h.Body)
 		if h.Headers != nil {
+			// Credentials in headers are masked, then secrets redacted
 			h.Headers = make(map[string]string, len(o.HTTP.Headers))
 			for k, v := range o.HTTP.Headers {
-				h.Headers[k] = r.String(v)
+				h.Headers[k] = r.String(MaskHeader(k, v))
 			}
 		}
 		out.HTTP = &h
