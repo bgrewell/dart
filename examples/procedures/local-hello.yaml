@@ -1,0 +1,51 @@
+# A procedure that runs commands on the local machine and passes a value
+# from one step to the next.
+#
+#   dart run examples/procedures/local-hello.yaml --input name=Ada
+version: 1
+kind: procedure
+
+id: examples.local-hello
+title: Greet someone and check the greeting
+description: >
+  Prints a JSON greeting, reads a value out of it, and uses that value in
+  a later step.
+
+inputs:
+  name:
+    type: string
+    description: Who to greet
+    default: world
+  times:
+    type: integer
+    description: How many times to repeat the greeting
+    default: 2
+
+steps:
+  - id: greet
+    title: Print a JSON greeting
+    action:
+      type: cli.exec
+      command: >
+        printf '{"greeting": "hello, %s", "length": %d}\n' "$NAME" "${#NAME}"
+      env:
+        NAME: "{{input.name}}"
+    assert:
+      - type: cli.exit_code
+        value: 0
+      - type: output.equals
+        path: $.greeting
+        value: "hello, {{input.name}}"
+    outputs:
+      greeting: $.greeting
+
+  - id: repeat
+    title: Repeat the greeting
+    action:
+      type: cli.exec
+      command: "for i in $(seq {{input.times}}); do echo '{{steps.greet.outputs.greeting}}'; done"
+    assert:
+      - type: cli.line_count
+        value: "{{input.times}}"
+      - type: cli.contains
+        value: "hello, {{input.name}}"

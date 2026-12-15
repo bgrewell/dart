@@ -1,0 +1,295 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/bgrewell/dart/internal/jsonpath"
+	"github.com/bgrewell/dart/internal/procedure"
+)
+
+// ParamType is the type a parameter of an action or assertion takes.
+type ParamType string
+
+// The parameter types.
+const (
+	ParamString   ParamType = "string"
+	ParamInt      ParamType = "integer"
+	ParamBool     ParamType = "boolean"
+	ParamDuration ParamType = "duration"
+	// ParamStringMap is a mapping of names to scalar values.
+	ParamStringMap ParamType = "map"
+	// ParamIntList is an integer or a list of integers.
+	ParamIntList ParamType = "integer or list of integers"
+	// ParamBody is a string, or a mapping or list sent as JSON.
+	ParamBody ParamType = "string, mapping or list"
+	// ParamPath is a JSONPath query.
+	ParamPath ParamType = "JSONPath"
+	// ParamAny is any value.
+	ParamAny ParamType = "any"
+)
+
+// Param describes one parameter of an action or assertion.
+type Param struct {
+	Name        string
+	Type        ParamType
+	Required    bool
+	Description string
+}
+
+// Problem is something wrong with a definition's parameters; it is
+// procedure.ParamProblem, so the registry can serve as dart validate's
+// catalog.
+type Problem = procedure.ParamProblem
+
+// ActionFunc performs an action with its resolved parameters.
+type ActionFunc func(ctx context.Context, params Params) (*Observation, error)
+
+// Action is a registered action type.
+type Action struct {
+	Name        string
+	Description string
+	Params      []Param
+	// Observes is the observation kind the action returns, such as "cli",
+	// which assertions can require.
+	Observes string
+	Run      ActionFunc
+	// Check adds static checks of literal parameter values; optional.
+	Check func(Params) []Problem
+	// Implicit, when set, is an assertion every step of this action makes
+	// unless it has an assertion of a type in ImplicitUnless, such as
+	// cli.exec's check that the command exited 0. It is reported as an
+	// assertion of type ImplicitType.
+	Implicit       func(*Observation) Verdict
+	ImplicitType   string
+	ImplicitUnless []string
+}
+
+// AssertionFunc judges an observation with resolved parameters.
+type AssertionFunc func(obs *Observation, params Params) Verdict
+
+// Assertion is a registered assertion type.
+type Assertion struct {
+	Name        string
+	Description string
+	Params      []Param
+	// Requires is the observation kind the assertion reads, or "" for any
+	// action that returns a JSON document.
+	Requires string
+	Eval     AssertionFunc
+	// Check adds static checks of literal parameter values; optional.
+	Check func(Params) []Problem
+}
+
+// Verdict is the result of judging an observation.
+type Verdict struct {
+	Passed bool
+	// Expected and Actual describe the check and what was found; Message
+	// explains a failure or error further.
+	Expected string
+	Actual   string
+	Message  string
+	// Err is set when the assertion could not be evaluated at all, such as
+	// for a parameter of the wrong type.
+	Err error
+}
+
+// Registry holds the action and assertion types a run can use. It
+// implements procedure.TypeCatalog, so dart validate checks parameters
+// against it.
+type Registry struct {
+	actions    map[string]*Action
+	assertions map[string]*Assertion
+}
+
+// NewRegistry returns an empty registry.
+func NewRegistry() *Registry {
+	return &Registry{actions: map[string]*Action{}, assertions: map[string]*Assertion{}}
+}
+
+// AddAction registers an action type.
+func (r *Registry) AddAction(a Action) error {
+	if a.Name == "" || a.Run == nil {
+		return fmt.Errorf("action %q needs a name and a Run function", a.Name)
+	}
+	if _, dup := r.actions[a.Name]; dup {
+		return fmt.Errorf("action %q is already registered", a.Name)
+	}
+	r.actions[a.Name] = &a
+	return nil
+}
+
+// AddAssertion registers an assertion type.
+func (r *Registry) AddAssertion(a Assertion) error {
+	if a.Name == "" || a.Eval == nil {
+		return fmt.Errorf("assertion %q needs a name and an Eval function", a.Name)
+	}
+	if _, dup := r.assertions[a.Name]; dup {
+		return fmt.Errorf("assertion %q is already registered", a.Name)
+	}
+	r.assertions[a.Name] = &a
+	return nil
+}
+
+// LookupAction returns the action type called name.
+func (r *Registry) LookupAction(name string) (*Action, bool) {
+	a, ok := r.actions[name]
+	return a, ok
+}
+
+// LookupAssertion returns the assertion type called name.
+func (r *Registry) LookupAssertion(name string) (*Assertion, bool) {
+	a, ok := r.assertions[name]
+	return a, ok
+}
+
+// Actions returns the registered action types, sorted by name.
+func (r *Registry) Actions() []*Action {
+	out := make([]*Action, 0, len(r.actions))
+	for _, a := range r.actions {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Assertions returns the registered assertion types, sorted by name.
+func (r *Registry) Assertions() []*Assertion {
+	out := make([]*Assertion, 0, len(r.assertions))
+	for _, a := range r.assertions {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Action implements procedure.TypeCatalog.
+func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
+	a, ok := r.actions[name]
+	if !ok {
+		return nil, false
+	}
+	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+}
+
+// Assertion implements procedure.TypeCatalog.
+func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
+	a, ok := r.assertions[name]
+	if !ok {
+		return nil, false
+	}
+	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+}
+
+// checkParams checks parameters against their specs: unknown and missing
+// parameters, and the type of every literal value. A string holding a
+// {{...}} reference is resolved at run time and not checked here.
+func checkParams(specs []Param, extra func(Params) []Problem, params map[string]any) []Problem {
+	var problems []Problem
+	known := map[string]Param{}
+	var names []string
+	for _, s := range specs {
+		known[s.Name] = s
+		names = append(names, s.Name)
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		spec, ok := known[k]
+		if !ok {
+			allowed := "none"
+			if len(names) > 0 {
+				allowed = strings.Join(names, ", ")
+			}
+			problems = append(problems, Problem{Param: k, Message: fmt.Sprintf("unknown parameter %q (allowed: %s)", k, allowed)})
+			continue
+		}
+		if isTemplate(params[k]) {
+			continue
+		}
+		if msg := checkType(spec.Type, params[k]); msg != "" {
+			problems = append(problems, Problem{Param: k, Message: fmt.Sprintf("parameter %s %s", k, msg)})
+		}
+	}
+	for _, s := range specs {
+		if _, ok := params[s.Name]; s.Required && !ok {
+			problems = append(problems, Problem{Message: fmt.Sprintf("missing parameter %s (%s)", s.Name, s.Type)})
+		}
+	}
+	if extra != nil && len(problems) == 0 {
+		// Extra checks see literal values only
+		literal := Params{}
+		for k, v := range params {
+			if !isTemplate(v) {
+				literal[k] = v
+			}
+		}
+		problems = append(problems, extra(literal)...)
+	}
+	return problems
+}
+
+// isTemplate reports whether v is a string with a {{...}} reference,
+// whose value is only known at run time.
+func isTemplate(v any) bool {
+	s, ok := v.(string)
+	return ok && procedure.HasReferences(s)
+}
+
+// checkType returns what is wrong with a literal value of type t, or "".
+func checkType(t ParamType, v any) string {
+	switch t {
+	case ParamString:
+		if _, ok := v.(string); !ok {
+			return "must be a string"
+		}
+	case ParamInt:
+		if _, ok := asInt(v); !ok {
+			return "must be an integer"
+		}
+	case ParamBool:
+		if _, ok := v.(bool); !ok {
+			return "must be true or false"
+		}
+	case ParamDuration:
+		if _, err := asDuration(v); err != nil {
+			return err.Error()
+		}
+	case ParamStringMap:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return "must be a mapping"
+		}
+		for k, val := range m {
+			switch val.(type) {
+			case string, int, int64, float64, bool:
+			default:
+				return fmt.Sprintf("must map names to single values; %s is not one", k)
+			}
+		}
+	case ParamIntList:
+		if _, err := asIntList(v); err != nil {
+			return err.Error()
+		}
+	case ParamBody:
+		switch v.(type) {
+		case string, map[string]any, []any:
+		default:
+			return "must be a string, a mapping or a list"
+		}
+	case ParamPath:
+		s, ok := v.(string)
+		if !ok {
+			return "must be a JSONPath string such as $.name"
+		}
+		if _, err := jsonpath.Parse(s); err != nil {
+			return "is not valid: " + err.Error()
+		}
+	}
+	return ""
+}

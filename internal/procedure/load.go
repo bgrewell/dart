@@ -94,6 +94,7 @@ func Load(paths []string) (*Set, Issues) {
 			continue
 		}
 		found := false
+		errorsBefore := issues.Count(SeverityError)
 		err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				issues = append(issues, Issue{File: p, Severity: SeverityError, Message: err.Error()})
@@ -113,7 +114,8 @@ func Load(paths []string) (*Set, Issues) {
 		if err != nil {
 			issues = append(issues, Issue{File: path, Severity: SeverityError, Message: err.Error()})
 		}
-		if !found {
+		// A directory whose files had errors says so already
+		if !found && issues.Count(SeverityError) == errorsBefore {
 			issues = append(issues, Issue{File: path, Severity: SeverityWarning, Message: "no procedures or suites found"})
 		}
 	}

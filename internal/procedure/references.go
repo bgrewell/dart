@@ -134,7 +134,7 @@ func scanNode(r reporter, n *yaml.Node, scope refScope, depth int) {
 		if err != nil {
 			var te *TemplateError
 			if errors.As(err, &te) {
-				r.errorf(referencePos(n, te.Offset), "%s in %s", te.Message, scope.where)
+				r.errorf(referencePos(n, te.Offset), "in %s: %s", scope.where, te.Message)
 			}
 			return
 		}

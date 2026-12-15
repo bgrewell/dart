@@ -1,0 +1,342 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/bgrewell/dart/internal/procedure"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeRegistry has fake.ok, which returns its params as the document,
+// fake.fail, which errors, and fake.check, which passes when its param
+// "pass" is true.
+func fakeRegistry(t *testing.T) *Registry {
+	reg := NewRegistry()
+	require.NoError(t, reg.AddAction(Action{
+		Name: "fake.ok", Observes: "fake",
+		Params: []Param{{Name: "doc", Type: ParamAny}, {Name: "code", Type: ParamInt}},
+		Run: func(_ context.Context, p Params) (*Observation, error) {
+			obs := &Observation{Kind: "fake", CLI: &CLIRecord{Stdout: "printed " + p.text("doc")}}
+			if doc, ok := p["doc"]; ok {
+				obs.Document, obs.HasDocument = doc, true
+			}
+			code, _ := p.Int("code", 0)
+			obs.CLI.ExitCode = code
+			return obs, nil
+		},
+		Implicit: func(o *Observation) Verdict {
+			return Verdict{Passed: o.CLI.ExitCode == 0, Expected: "code 0", Actual: text(o.CLI.ExitCode)}
+		},
+		ImplicitType:   "fake.code",
+		ImplicitUnless: []string{"fake.check"},
+	}))
+	require.NoError(t, reg.AddAction(Action{
+		Name: "fake.fail", Params: []Param{{Name: "msg", Type: ParamString}},
+		Run: func(_ context.Context, p Params) (*Observation, error) {
+			return nil, errors.New(p.text("msg"))
+		},
+	}))
+	require.NoError(t, reg.AddAction(Action{Name: "other.act", Observes: "other",
+		Run: func(context.Context, Params) (*Observation, error) { return &Observation{}, nil }}))
+	require.NoError(t, reg.AddAssertion(Assertion{
+		Name: "fake.check", Requires: "fake",
+		Params: []Param{{Name: "pass", Type: ParamAny, Required: true}},
+		Eval: func(_ *Observation, p Params) Verdict {
+			pass, err := p.Bool("pass", false)
+			return Verdict{Passed: pass, Err: err, Expected: "pass", Actual: p.text("pass")}
+		},
+	}))
+	return reg
+}
+
+func (p Params) text(name string) string { return text(p[name]) }
+
+func mustParse(t *testing.T, src string) *procedure.Document {
+	t.Helper()
+	doc, issues := procedure.Parse("p.yaml", []byte(src))
+	require.Empty(t, issues)
+	return doc
+}
+
+const head = "version: 1\nkind: procedure\nid: p\ntitle: P\n"
+
+func TestCompileRefuses(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "unknown types",
+			src: head + `steps:
+  - id: a
+    title: A
+    action: { type: browser.click }
+    assert:
+      - { type: nope.check }
+`,
+			want: []string{"p.yaml:8:21: error: action type browser.click is not available in this build", "p.yaml:10:17: error: assertion type nope.check is not available in this build"},
+		},
+		{
+			name: "an assertion for another action",
+			src: head + `steps:
+  - id: a
+    title: A
+    action: { type: other.act }
+    assert:
+      - { type: fake.check, pass: true }
+`,
+			want: []string{`p.yaml:10:17: error: assertion fake.check reads the result of a fake action, but step "a" runs other.act`},
+		},
+		{
+			name: "later features",
+			src: head + `outcomes:
+  ok: { default: true, assert: [{ type: fake.check, pass: true }] }
+  bad: {}
+steps:
+  - id: a
+    title: A
+    action: { type: fake.ok }
+    decide: [ok, bad]
+  - id: s
+    title: S
+    script: { run: x.sh, idempotent: true, mutates: false, destructive: false }
+  - id: m
+    title: M
+    manual: { instructions: do it }
+`,
+			want: []string{
+				`p.yaml:6:3: error: outcome "ok": assertions on the default outcome are supported from Phase 1 PR 5`,
+				`p.yaml:7:3: error: outcome "bad": outcomes other than the default are supported from Phase 1 PR 5`,
+				`p.yaml:12:13: error: step "a": decide: is supported from Phase 1 PR 5`,
+				`p.yaml:15:13: error: step "s": script steps arrive in Phase 1 PR 6`,
+				`p.yaml:18:13: error: step "m": manual steps arrive in Phase 1 PR 7`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, issues := Compile(mustParse(t, tt.src), fakeRegistry(t))
+			assert.Nil(t, plan)
+			issues.Sort()
+			var got []string
+			for _, i := range issues {
+				got = append(got, i.String())
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func run(t *testing.T, src string, ctx context.Context, r *Resolver) *RunResult {
+	t.Helper()
+	plan, issues := Compile(mustParse(t, src), fakeRegistry(t))
+	require.Empty(t, issues)
+	if r == nil {
+		r = &Resolver{}
+	}
+	return NewExecutor(r, &Redactor{}).Run(ctx, plan)
+}
+
+func statuses(r *RunResult) string {
+	var s []string
+	for _, st := range r.Steps {
+		s = append(s, st.ID+"="+string(st.Status))
+	}
+	return strings.Join(s, " ")
+}
+
+func TestExecutor(t *testing.T) {
+	tests := []struct {
+		name    string
+		steps   string
+		status  RunStatus
+		steps2  string
+		outcome string
+		check   func(t *testing.T, r *RunResult)
+	}{
+		{
+			name: "passes and passes outputs on",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, doc: { items: [{ n: 1 }, { n: 2 }], name: x } }
+    outputs: { name: $.name, ns: "$.items[1].n" }
+  - id: b
+    title: B
+    action: { type: fake.ok, doc: "{{steps.a.outputs.name}}-{{steps.a.outputs.ns}}" }
+    assert: [{ type: fake.check, pass: true }]
+`,
+			status: RunPassed, steps2: "a=passed b=passed", outcome: "success",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Equal(t, map[string]any{"name": "x", "ns": 2}, r.Steps[0].Outputs)
+				assert.Equal(t, "printed x-2", r.Steps[1].Action.Observation.CLI.Stdout)
+				require.Len(t, r.Steps[0].Assertions, 1, "the implicit assertion is reported when it passes")
+				assert.Equal(t, &AssertionResult{Index: -1, Type: "fake.code", Implicit: true, Status: StepPassed, Expected: "code 0", Actual: "0"}, r.Steps[0].Assertions[0])
+			},
+		},
+		{
+			name: "a failed assertion fails the run and skips the rest",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok }
+    assert: [{ type: fake.check, pass: false }, { type: fake.check, pass: true }]
+  - id: b
+    title: B
+    action: { type: fake.ok }
+`,
+			status: RunFailed, steps2: "a=failed b=skipped",
+			check: func(t *testing.T, r *RunResult) {
+				require.Len(t, r.Steps[0].Assertions, 2, "no implicit assertion beside fake.check")
+				assert.Equal(t, StepFailed, r.Steps[0].Assertions[0].Status)
+				assert.Equal(t, StepPassed, r.Steps[0].Assertions[1].Status)
+				assert.Empty(t, r.Outcome)
+			},
+		},
+		{
+			name: "the implicit check fails a step with no assertion about it",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, code: 3 }
+`,
+			status: RunFailed, steps2: "a=failed",
+			check: func(t *testing.T, r *RunResult) {
+				require.Len(t, r.Steps[0].Assertions, 1)
+				assert.Equal(t, -1, r.Steps[0].Assertions[0].Index)
+				assert.Equal(t, "fake.code", r.Steps[0].Assertions[0].Type)
+				assert.True(t, r.Steps[0].Assertions[0].Implicit)
+				assert.Equal(t, StepFailed, r.Steps[0].Assertions[0].Status)
+			},
+		},
+		{
+			name: "an assertion turns the implicit check off",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, code: 3 }
+    assert: [{ type: fake.check, pass: true }]
+`,
+			status: RunPassed, steps2: "a=passed", outcome: "success",
+		},
+		{
+			name: "an action error is an error",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.fail, msg: boom }
+  - id: b
+    title: B
+    action: { type: fake.ok }
+`,
+			status: RunError, steps2: "a=error b=skipped",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Equal(t, "boom", r.Steps[0].Error)
+				assert.Equal(t, StepError, r.Steps[0].Action.Status)
+			},
+		},
+		{
+			name: "an unresolved reference is an error",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, doc: "{{env.missing}}" }
+`,
+			status: RunError, steps2: "a=error",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Contains(t, r.Steps[0].Error, "env.missing is not set")
+			},
+		},
+		{
+			name: "an assertion that cannot be evaluated is an error",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok }
+    assert: [{ type: fake.check, pass: maybe }]
+`,
+			status: RunError, steps2: "a=error",
+		},
+		{
+			name: "an output with several matches is an error",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, doc: { w: [1, 2, 3] } }
+    outputs: { v: "$.w[*]" }
+`,
+			status: RunError, steps2: "a=error",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Equal(t, "output v matched 3 values; an output needs exactly one", r.Steps[0].Error)
+			},
+		},
+		{
+			name: "an output with no document is an error naming it",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok }
+    outputs: { v: $.v }
+`,
+			status: RunError, steps2: "a=error",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Equal(t, "output v: fake.ok produced no JSON document to read $.v from", r.Steps[0].Error)
+			},
+		},
+		{
+			name: "an output with no match is an error naming it",
+			steps: `  - id: a
+    title: A
+    action: { type: fake.ok, doc: { w: 1 } }
+    outputs: { v: $.v }
+`,
+			status: RunError, steps2: "a=error",
+			check: func(t *testing.T, r *RunResult) {
+				assert.Equal(t, "output v: $.v matched nothing in the document", r.Steps[0].Error)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := run(t, head+"steps:\n"+tt.steps, context.Background(), nil)
+			assert.Equal(t, tt.status, r.Status)
+			assert.Equal(t, tt.steps2, statuses(r))
+			assert.Equal(t, tt.outcome, r.Outcome)
+			assert.Equal(t, "p", r.Procedure)
+			assert.True(t, strings.HasPrefix(r.RunID, "run-"))
+			if tt.check != nil {
+				tt.check(t, r)
+			}
+		})
+	}
+}
+
+func TestExecutorCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := run(t, head+"steps:\n  - id: a\n    title: A\n    action: { type: fake.ok }\n", ctx, nil)
+	assert.Equal(t, RunCanceled, r.Status)
+	assert.Equal(t, "a=skipped", statuses(r))
+	assert.Equal(t, "the run was canceled", r.Error)
+}
+
+func TestExecutorRedacts(t *testing.T) {
+	src := head + `inputs:
+  pw: { type: secret }
+steps:
+  - id: a
+    title: A
+    action: { type: fake.ok, doc: { t: "{{secret.tok}}", p: "{{input.pw}}" } }
+    assert: [{ type: fake.check, pass: "{{secret.tok}}" }]
+`
+	doc := mustParse(t, src)
+	red := &Redactor{}
+	inputs, err := BindInputs(doc.Procedure, map[string]string{"pw": "hunter2"}, red)
+	require.NoError(t, err)
+	res := &Resolver{Inputs: inputs, Secrets: &Secrets{File: map[string]string{"tok": "tok-value"}}, Redactor: red}
+	plan, issues := Compile(doc, fakeRegistry(t))
+	require.Empty(t, issues)
+	r := NewExecutor(res, red).Run(context.Background(), plan)
+	assert.Equal(t, RunError, r.Status)
+	all := strings.Join([]string{r.Steps[0].Action.Observation.CLI.Stdout, r.Steps[0].Assertions[0].Message, r.Steps[0].Assertions[0].Actual, text(r.Inputs)}, " ")
+	assert.NotContains(t, all, "tok-value")
+	assert.NotContains(t, all, "hunter2")
+	assert.Contains(t, all, "***")
+	assert.Equal(t, map[string]any{"p": "***", "t": "***"}, r.Steps[0].Action.Observation.Document)
+}

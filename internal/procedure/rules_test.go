@@ -397,12 +397,13 @@ steps:
   - id: a
     title: A
     action: { type: http.request }
-    outputs: { ready_at: ready_at }
+    outputs: { ready_at: ready_at, broken: "$[" }
     capture: { screenshot: "My Shot", files: [a.log, ""] }
     documentation: { include: "no" }
 `),
 			want: []string{
 				`p.yaml:9:26: error: output "ready_at" of step "a" must be a JSONPath expression starting with $, such as $.ready_at`,
+				`p.yaml:9:44: error: output "broken" of step "a" is not a valid JSONPath expression: jsonpath: unexpected eof at position 3`,
 				`p.yaml:10:28: error: screenshot name "My Shot" must be lowercase letters, digits, ., _ and -, starting with a letter or digit`,
 				`p.yaml:10:54: error: capture.files of step "a" has an empty entry`,
 				`p.yaml:11:31: error: documentation.include of step "a" must be true or false, not a string`,
@@ -709,6 +710,11 @@ func TestLoad(t *testing.T) {
 			want:  []string{": warning: no procedures or suites found"},
 		},
 		{
+			name:  "a directory whose only definition has errors does not also warn",
+			files: map[string]string{"v2.yaml": "version: 2\nkind: procedure\nid: p\n"},
+			want:  []string{"v2.yaml:1:10: error: unsupported version 2: this DART reads version 1"},
+		},
+		{
 			name:  "a missing path",
 			paths: []string{"nope"},
 			want:  []string{"nope: error: no such file or directory"},
@@ -733,7 +739,7 @@ func TestLoad(t *testing.T) {
 		{
 			name:  "invalid YAML in a directory is reported",
 			files: map[string]string{"bad.yaml": "kind: procedure\nsteps: [\n"},
-			want:  []string{": warning: no procedures or suites found", "bad.yaml:2:1: error: invalid YAML: did not find expected node content"},
+			want:  []string{"bad.yaml:2:1: error: invalid YAML: did not find expected node content"},
 		},
 	}
 	for _, tt := range tests {
