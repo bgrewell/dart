@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -132,8 +133,12 @@ func TestBrowserInstallAndCheck(t *testing.T) {
 	assert.Contains(t, stdout, "installed in "+dir+": Playwright 1.65.1, chromium, firefox, webkit\nuse it with: export DART_BROWSER_DIR="+dir+"\n")
 	data, err := os.ReadFile(log)
 	require.NoError(t, err)
+	staging := regexp.MustCompile(regexp.QuoteMeta(filepath.Join(filepath.Dir(dir), ".dart-browser-staging-")) + `[0-9]+`)
 	assert.Equal(t, "npm install --no-audit --no-fund --save-exact playwright@1.65.1\n"+
-		"node cli.js install chromium firefox webkit browsers="+filepath.Join(dir, "browsers")+"\n", string(data))
+		"node cli.js install chromium firefox webkit browsers=<staging>/browsers\n", staging.ReplaceAllString(string(data), "<staging>"))
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(dir), ".dart-browser-staging-*"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "a staging directory is left beside the bundle")
 
 	require.NoError(t, os.WriteFile(log, nil, 0o644))
 	code, stdout, _ = browserCLI(t, managed, "install", "--dir", dir, "--engine", "webkit", "--playwright", "1.65.1")
@@ -214,3 +219,4 @@ func TestBrowserInstallWithoutNPM(t *testing.T) {
 	assert.Equal(t, exitcode.Infrastructure, code)
 	assert.Equal(t, "dart browser install: node was not found on PATH; install Node 20 or later, or give --node <version> to download Node into the directory\n", stderr)
 }
+

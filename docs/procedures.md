@@ -1892,9 +1892,13 @@ yourself and run without `--node`.
 Run again with the same versions, it changes nothing, and says `up to
 date`; another engine installs that engine alone; another Playwright
 version replaces Playwright and its browsers; another `--node` version
-replaces the directory's Node. It exits `0` when done, `2` for a flag it
-refuses, and `5` when it can't install: no `npm` or `node` (give `--node`
-to bring them), or a download that failed.
+replaces the directory's Node. What is new is installed into a staging
+directory beside `D`, `.<name of D>-staging-*`, and moved into `D` only
+once all of it has succeeded, `dart-browser.json` last: when an install
+fails or is interrupted (Ctrl-C), `D` is as it was, and the staging
+directory is removed. It exits `0` when done, `2` for a flag it refuses,
+and `5` when it can't install: no `npm` or `node` (give `--node` to
+bring them), or a download that failed.
 
 `dart browser check` says what a browser step run from here would use,
 looking where `dart run` does: Node, its version and where it came from

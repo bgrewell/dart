@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,10 @@ type fakeTools struct {
 	commands []string
 	envs     [][]string
 	fail     string
+	// cancel, when set, is called when a command contains cancelOn, which
+	// then fails as cancelled after doing half its work
+	cancel   context.CancelFunc
+	cancelOn string
 }
 
 func (f *fakeTools) run(cmd *exec.Cmd) error {
@@ -29,6 +34,14 @@ func (f *fakeTools) run(cmd *exec.Cmd) error {
 	f.envs = append(f.envs, cmd.Env)
 	if f.fail != "" && strings.Contains(line, f.fail) {
 		return errors.New("exit status 1")
+	}
+	if f.cancelOn != "" && strings.Contains(line, f.cancelOn) {
+		defer f.cancel()
+		f.cancelOn = ""
+		if err := f.run(cmd); err != nil {
+			return err
+		}
+		return context.Canceled
 	}
 	for _, a := range cmd.Args {
 		if v, ok := strings.CutPrefix(a, "playwright@"); ok {
@@ -48,6 +61,26 @@ func (f *fakeTools) run(cmd *exec.Cmd) error {
 		}
 	}
 	return nil
+}
+
+// unstaged replaces the path of a staging directory beside the bundle
+// dir, in each of lines, with <staging>.
+func unstaged(dir string, lines ...string) []string {
+	staging := regexp.MustCompile(regexp.QuoteMeta(filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+"-staging-")) + `[0-9]+`)
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = staging.ReplaceAllString(l, "<staging>")
+	}
+	return out
+}
+
+// assertNoStaging asserts that no staging directory is left beside the
+// bundle dir.
+func assertNoStaging(t *testing.T, dir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+"-staging-*"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "a staging directory is left beside the bundle")
 }
 
 func indexOf(list []string, s string) int {
@@ -94,10 +127,11 @@ func TestInstall(t *testing.T) {
 	assert.True(t, res.Changed)
 	cli := filepath.Join(dir, "node_modules", "playwright", "cli.js")
 	assert.Equal(t, []string{
-		"/usr/bin/npm install --no-audit --no-fund --save-exact playwright@1.65.2 (in " + dir + ")",
-		"/usr/bin/node " + cli + " install chromium (in " + dir + ")",
-	}, f.commands)
-	assert.Equal(t, filepath.Join(dir, BundleBrowsersDir), lookupVar(f.envs[1], "PLAYWRIGHT_BROWSERS_PATH"))
+		"/usr/bin/npm install --no-audit --no-fund --save-exact playwright@1.65.2 (in <staging>)",
+		"/usr/bin/node <staging>/node_modules/playwright/cli.js install chromium (in <staging>)",
+	}, unstaged(dir, f.commands...))
+	assert.Equal(t, []string{"<staging>/browsers"}, unstaged(dir, lookupVar(f.envs[1], "PLAYWRIGHT_BROWSERS_PATH")))
+	assertNoStaging(t, dir)
 	assert.Equal(t, map[string]any{"playwright": "1.65.2", "engines": []any{"chromium"}, "dart_version": "v0.9.0", "installed_at": "2026-12-15T10:00:00Z"}, readManifest(t, dir))
 	_, err = os.Stat(filepath.Join(dir, "package.json"))
 	assert.NoError(t, err, "npm installs into the bundle's own node_modules")
@@ -112,7 +146,8 @@ func TestInstall(t *testing.T) {
 	req.Engines = []string{"firefox", "chromium"}
 	res, err = in.Install(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"/usr/bin/node " + cli + " install firefox (in " + dir + ")"}, f.commands)
+	assert.Equal(t, []string{"/usr/bin/node " + cli + " install firefox (in <staging>)"}, unstaged(dir, f.commands...))
+	assertNoStaging(t, dir)
 	assert.Equal(t, []any{"chromium", "firefox"}, readManifest(t, dir)["engines"])
 	assert.Equal(t, []string{"firefox"}, res.Did)
 
@@ -121,9 +156,10 @@ func TestInstall(t *testing.T) {
 	_, err = in.Install(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		"/usr/bin/npm install --no-audit --no-fund --save-exact playwright@1.66.0 (in " + dir + ")",
-		"/usr/bin/node " + cli + " install webkit (in " + dir + ")",
-	}, f.commands)
+		"/usr/bin/npm install --no-audit --no-fund --save-exact playwright@1.66.0 (in <staging>)",
+		"/usr/bin/node <staging>/node_modules/playwright/cli.js install webkit (in <staging>)",
+	}, unstaged(dir, f.commands...))
+	assertNoStaging(t, dir)
 	entries, err := os.ReadDir(filepath.Join(dir, BundleBrowsersDir))
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "the old version's browsers are removed")
@@ -186,7 +222,7 @@ func TestInstallWithBundledNode(t *testing.T) {
 	res, err := in.Install(context.Background(), InstallRequest{Dir: dir, Engines: []string{"chromium"}, Playwright: "1.65.2"})
 	require.NoError(t, err)
 	npmCLI := filepath.Join(dir, "node", "lib", "node_modules", "npm", "bin", "npm-cli.js")
-	assert.Equal(t, node+" "+npmCLI+" install --no-audit --no-fund --save-exact playwright@1.65.2 (in "+dir+")", f.commands[0])
+	assert.Equal(t, node+" "+npmCLI+" install --no-audit --no-fund --save-exact playwright@1.65.2 (in <staging>)", unstaged(dir, f.commands[0])[0])
 	assert.True(t, strings.HasPrefix(f.commands[1], node+" "), f.commands[1])
 	assert.Equal(t, filepath.Dir(node)+string(os.PathListSeparator)+"/usr/bin", lookupVar(f.envs[0], "PATH"))
 	assert.Equal(t, "22.1.0", res.Manifest.Node, "the bundle keeps its Node")
