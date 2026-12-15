@@ -1,0 +1,27 @@
+# The outcomes procedure, as test cases: one that creates a deployment,
+# and one that hits the limit. Start the server as examples/procedures/
+# outcomes.yaml says, then:
+#
+#   dart test examples/procedures/outcomes-suite.yaml \
+#     --path examples/procedures --env-value api_url=http://localhost:8000
+version: 1
+kind: suite
+
+id: examples.outcomes-suite
+title: Deployments within and over the limit
+
+cases:
+  - id: within-limit
+    procedure: examples.outcomes
+    inputs:
+      name: campus
+    expect:
+      outcome: created
+
+  - id: over-limit
+    procedure: examples.outcomes
+    inputs:
+      name: branch
+      limit: 0
+    expect:
+      outcome: quota-exceeded

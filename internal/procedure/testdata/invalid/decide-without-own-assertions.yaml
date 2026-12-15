@@ -1,0 +1,14 @@
+version: 1
+kind: procedure
+id: outcomes.no-happy-path
+title: A decision point with no happy path
+outcomes:
+  success: { default: true }
+  missing:
+    assert:
+      - { type: cli.contains, value: "not found" }
+steps:
+  - id: check
+    title: Look for the service
+    action: { type: cli.exec, command: "systemctl status myservice" }
+    decide: [missing]

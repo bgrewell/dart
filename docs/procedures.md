@@ -1,4 +1,4 @@
-# Procedures, `dart validate` and `dart run`
+# Procedures, `dart validate`, `dart run` and `dart test`
 
 Procedures are DART's versioned definition format. A procedure describes an
 operation: typed inputs, ordered steps, and the named outcomes it can end
@@ -6,9 +6,9 @@ with. A suite runs procedures with specific inputs and checks the outcome
 each case expects. The format is described in the
 [evolution plan](design/evolution-plan.md), section 8.
 
-`dart validate` checks definitions, and `dart run` runs a procedure on the
-local machine with the `cli.exec` and `http.request` actions. Running
-suites (`dart test`), decisions, script and manual steps, and environment
+`dart validate` checks definitions, `dart run` runs a procedure on the
+local machine with the `cli.exec` and `http.request` actions, and
+`dart test` runs a suite's cases. Script and manual steps and environment
 files come in later releases; `dart run` refuses a procedure that uses
 them before anything runs. Legacy suites (`dart -c suite.yaml`) are
 unchanged and are checked with `--check`.
@@ -54,8 +54,7 @@ dart validate --format json ./procedures
 Warnings flag things that may be intentional:
 
 - a `requires:` entry that names no loaded procedure;
-- an outcome no step decides;
-- an action step that decides outcomes but has no assertions of its own.
+- an outcome no step decides.
 
 ## Running a procedure
 
@@ -63,6 +62,7 @@ Warnings flag things that may be intentional:
 dart run login.yaml --input user=ada            # a file
 dart run auth.login --path ./procedures         # an id, found under --path
 dart run login.yaml --format json               # the result as JSON
+dart run login.yaml --expect-outcome locked     # a run that must end locked
 ```
 
 | Flag | Meaning |
@@ -71,6 +71,7 @@ dart run login.yaml --format json               # the result as JSON
 | `--env-value name=value` | The value of `{{env.name}}`; repeatable. Environment files take over in a later release. |
 | `--secrets file` | A YAML file of `name: value` secrets for `{{secret.name}}`. |
 | `--path dir` | Where to look for a procedure given by id (default `.`). |
+| `--expect-outcome name` | The outcome the run must end with to pass (default: the procedure's default outcome). It must be one of the procedure's outcomes, or the run is refused (exit `2`); a procedure without an `outcomes` block has only `success`. See [Outcomes](#outcomes). |
 | `--artifacts-dir dir` | The run record's directory, which must be new or empty: a directory that already holds files is refused (exit `2`). The default is `dart-artifacts/<run id>/`. See [Run record](#run-record). |
 | `--format text\|json` | Output format (default `text`). |
 | `--color auto\|always\|never` | Colour in text output (default `auto`: on a terminal, unless `NO_COLOR` is set). |
@@ -94,8 +95,13 @@ What happens, in order:
    (exit `2`). The refused run is still recorded, with completion
    `refused`.
 4. **Steps.** The steps run in order. The first step that fails or errors
-   ends the run, and the steps after it are skipped. Everything is
-   recorded in the run directory as it happens.
+   ends the run, and the steps after it are skipped. A decision point can
+   end the steps early with an outcome; when they all pass, the default
+   outcome's assertions run as a final check. See [Outcomes](#outcomes).
+   Everything is recorded in the run directory as it happens.
+
+`dart run` on a suite is refused: run suites with
+[`dart test`](#suites-and-dart-test).
 
 ### A worked example
 
@@ -176,7 +182,9 @@ failed in 8ms: 1 passed, 1 failed
 
 The last line is the run's ID and its [run record](#run-record). With
 `--format json` the output is one JSON object: `run_id`, `run_dir`, `procedure`, `title`, `status`, `outcome`,
-`started`, `ended`, `duration_ms`, `inputs` and `steps`. Each step has
+`started`, `ended`, `duration_ms`, `inputs`, `steps`, and, with
+outcomes, `assertions` (the default outcome's final check) and `decision`
+(see [Outcomes](#outcomes)). Each step has
 `id`, `title`, `status`, `action` (its `type`, `status`, `error`,
 `duration_ms` and `observation`: what the command printed or the server
 returned), `assertions` (`index`, `type`, `status`, `expected`, `actual`,
@@ -210,10 +218,15 @@ Encode such a secret before it goes into a URL, or send it in a header.
 
 | Code | Meaning |
 |---|---|
-| `0` | Every step passed. |
-| `1` | An assertion failed. |
-| `2` | A usage error, an invalid definition, a run directory that is not empty, or a problem pre-flight found. Nothing ran. |
-| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
+| `0` | Every step passed, and the run ended with the expected outcome. |
+| `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
+| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
+| `3` | `unclassified`: a decision point where nothing passed. |
+| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; two sets passing at once at a decision point; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
+
+A procedure that reaches a non-default outcome does not pass by default,
+so a CI job running `dart run` cannot mistake "quota exceeded" for
+success; pass `--expect-outcome` when that outcome is the one you want.
 
 ## Run record
 
@@ -254,7 +267,8 @@ One JSON object per line, written as each event happens. Every event
 has `schema_version` (1), `run_id`, `seq`, `time`, `type`, `procedure`
 and `artifacts` (the files the step stored so far, on `action.completed`
 and `step.finished`), and, where they apply, `step`, `action`,
-`assertion`, `index`, `implicit`, `status`, `duration_ms` and `message`.
+`assertion`, `index`, `implicit`, `status`, `duration_ms`, `message` and
+`outcome` (on an outcome's assertions and `then:` steps).
 
 | Type | When |
 |---|---|
@@ -263,6 +277,12 @@ and `step.finished`), and, where they apply, `step`, `action`,
 | `action.completed` | The step's action ended: `status` is `passed` or `error`. |
 | `assertion.completed` | An assertion was judged; `index` is its place in `assert:`, `-1` for an implicit check. |
 | `output.extracted` | An output was read: `output` is its name, and `value` its value when short. |
+| `decision.started` | A decision point starts weighing its sets. |
+| `decision.round` | A round of a polling decision, with which sets passed in `message`; only a decision with a live assertion polls. |
+| `decision.continued` | The step's own assertions passed: the run continues. |
+| `outcome.reached` | An outcome was reached: `outcome` names it. Also sent, with no `step`, when the main steps finish and the run reaches the default outcome. |
+| `decision.unclassified` | Nothing passed: `message` lists each set's passing and failing assertions. |
+| `decision.ambiguous` | More than one set passed in the same round. |
 | `step.finished` | A step ended, or was skipped. |
 | `run.finished` | The run ended: `status` is the run's status. |
 
@@ -278,10 +298,13 @@ The run's result, exactly as `dart run --format json` prints it (see
 ### `junit.xml`
 
 One `<testsuite>` for the procedure and one `<testcase>` per step, named
-`<step id>: <title>`, with the procedure's id as `classname`. A failed
+`<step id>: <title>`, with the procedure's id as `classname`. An
+outcome's `then:` steps are named `<outcome>/<step id>: <title>`, and the
+default outcome's final check, when it has assertions, is a testcase
+`<outcome>: final check`. A failed
 step has a `<failure>` listing each failed assertion's expected and
-found values; a step that errored has an `<error>` with its error; a
-skipped step is `<skipped/>`.
+found values; a step that errored or was unclassified has an `<error>`
+with its error; a skipped step is `<skipped/>`.
 
 ```xml
 <testsuite name="examples.local-hello" tests="2" failures="1" errors="0" skipped="0" time="0.008" timestamp="2026-12-15T03:00:41Z">
@@ -297,6 +320,7 @@ skipped step is `<skipped/>`.
 ```jsonc
 {
   "manifest_version": 2,
+  "kind": "procedure",                // or suite, for dart test's record
   "run_id": "run-20261215T030041Z-142127",
   "procedure": "examples.local-hello",
   "started": "2026-12-15T03:00:41.924110477Z",
@@ -368,6 +392,216 @@ suites:
 ```
 
 `capture.screenshot` is not used until browser steps arrive.
+
+## Outcomes
+
+A procedure names the results it can end with in its `outcomes:` block
+(the rules for writing one are in
+[Outcomes and decisions](#outcomes-and-decisions)). A run always ends
+with at most one outcome, and the outcome is separate from the run's
+status: a run can reach `quota-exceeded` and pass, or reach it and fail
+because a check after it failed.
+
+- **Decision points.** After the action of a step with `decide:`, DART
+  evaluates the step's own assertions and the assertions of every
+  outcome it lists, together. A set passes when all its assertions pass.
+  The step's own assertions passing means the run continues, and its
+  action's implicit check (such as `cli.exec`'s exit code 0) counts
+  only for them. An outcome's assertions passing means that outcome.
+- **Nothing passes:** the run is `unclassified`, with no outcome (exit
+  `3`). That is never a passing negative test. The step's error, and
+  the console, list each set with the assertions that passed and failed.
+- **More than one set passes at once:** an error in the definition
+  (exit `5`), naming the sets.
+- **Polling.** An assertion that looks at the system rather than at the
+  step's result, such as one on a browser page, is *live*: looking
+  again can give another answer. A decision with a live assertion
+  evaluates its sets every 500ms until one passes or the timeout
+  (`decide: { outcomes: [...], timeout: 45s }`, then
+  `defaults.decide_timeout`, then 30s) runs out. Every assertion
+  available today reads the step's result, which does not change, so
+  a decision is made in one round, at once, without waiting out the
+  timeout. The action never runs again.
+- **Reaching an outcome** ends the main steps: the steps after the
+  decision point are skipped, and the outcome's `then:` steps run, in
+  order, under the same rule (the first that fails or errors ends them).
+  The run's status is `passed` when they all pass, `failed` when one
+  fails, and `error` when one errors.
+- **The default outcome** is reached when the main steps all pass. Its
+  assertions, if it has any, then run once, as the final check, against
+  the last step's result; the run ends with the default outcome, and
+  fails if the check does. A step that fails before then means the run
+  ends with no outcome.
+
+### Example: a deployment limit
+
+[`examples/procedures/outcomes.yaml`](../examples/procedures/outcomes.yaml)
+creates a deployment, a file served by a small web server, unless the
+deployment limit is reached:
+
+```yaml
+outcomes:
+  created:
+    default: true
+    assert:                     # the final check, on the last step's response
+      - { type: json.contains, path: "$.name", value: "{{input.name}}" }
+  quota-exceeded:
+    assert:
+      - { type: cli.contains, value: deployment limit reached }
+    then:
+      - id: no-partial-deployment
+        title: Confirm no partial deployment was left behind
+        action: { type: cli.exec, command: 'test ! -e "{{input.dir}}/{{input.name}}"' }
+
+steps:
+  - id: create
+    title: Create the deployment
+    action: { type: cli.exec, command: ... }   # prints "created <name>" or "deployment limit reached"
+    decide: [quota-exceeded]
+    assert:
+      - { type: cli.contains, value: created }
+  - id: verify
+    title: Check the API serves the deployment
+    action: { type: http.request, url: "{{env.api_url}}/{{input.name}}" }
+    assert:
+      - { type: http.status, value: 200 }
+```
+
+```bash
+mkdir -p /tmp/dart-deployments
+python3 -m http.server 8000 --directory /tmp/dart-deployments &
+dart run examples/procedures/outcomes.yaml \
+  --env-value api_url=http://localhost:8000 --input name=branch --input limit=0
+```
+
+```text
+examples.outcomes Create a deployment within the deployment limit
+
+  ✓ create  Create the deployment  10ms
+      → outcome quota-exceeded
+        the step's own assertions did not pass
+          ✗ cli.exit_code (implicit, exit code 0): expected exit code 0, got exit code 1
+          ✗ cli.contains: expected output containing "created", got deployment limit reached
+        outcome quota-exceeded passed
+          ✓ cli.contains ("deployment limit reached")
+  - verify  Check the API serves the deployment  skipped
+  ✓ quota-exceeded/no-partial-deployment  Confirm no partial deployment was left behind  2ms
+      ✓ cli.exit_code (implicit, exit code 0)
+
+passed in 14ms: 2 passed, 1 skipped; ended with outcome quota-exceeded (expected created)
+```
+
+The run passed, but it exits `1`: it did not end with the default
+outcome. With `--expect-outcome quota-exceeded` the same run exits `0`.
+Without `--input limit=0`, the deployment is created, `verify` runs, and
+the final check reads the response.
+
+### In the result
+
+`results.json` and the `--format json` output carry `outcome`, and:
+
+- `decision`: how the run reached its outcome. `result` is `outcome`
+  (with the `step` that decided it), `completed` (the default outcome),
+  `unclassified`, `ambiguous`, or `error` when an assertion could not be
+  evaluated or the run was canceled (each with the `step` and a
+  `message`).
+- `assertions`: the default outcome's final check, each tagged with its
+  `outcome`.
+- On a step with `decide:`, `decision`: its `result` (`continue`,
+  `outcome`, `unclassified`, `ambiguous` or `error`), `outcome`, `timeout_ms`,
+  `live`, and `rounds`, each with `round`, `at_ms` and the `sets` weighed:
+  `set` (`continue` for the step's own, otherwise the outcome's name),
+  `passed`, and its `assertions`. The step's `assertions` are those of
+  the last round, every set's.
+- On a `then:` step, `outcome`: the outcome it belongs to.
+
+## Suites and `dart test`
+
+```bash
+dart test examples/procedures/outcomes-suite.yaml --path examples/procedures \
+  --env-value api_url=http://localhost:8000
+dart test examples.outcomes-suite --path examples/procedures --case over-limit
+```
+
+`dart test` runs a suite's cases (the rules for writing one are in
+[Suites](#suites)). Each case runs its procedure with the case's inputs,
+as `dart run` would, and **passes only when the run's status is `passed`
+and it ends with the outcome the case expects**: `expect.outcome`, or the
+procedure's default outcome. A case's verdict is `pass` or `fail`; its
+`status` says how its run ended. Every case runs, whatever the others
+do.
+
+| Flag | Meaning |
+|---|---|
+| `--case id` | Run only this case; repeatable. |
+| `--env-value`, `--secrets`, `--path`, `--format`, `--color`, `-v` | As for `dart run`. `--path` is where the cases' procedures are found, and where a suite given by id is looked up. `-v` also shows each case's steps. |
+| `--artifacts-dir dir` | The suite's run record (default `dart-artifacts/<run id>/`). |
+
+`--input` is refused: case inputs come from the suite. So is
+`--expect-outcome`: each case says what it expects.
+
+What happens, in order:
+
+1. **Validation** of the suite and the procedures its cases run, as by
+   `dart validate`.
+2. **Suite pre-flight.** Every `env`, `secret` and `os` reference in the
+   cases' inputs is resolved, and the secrets file read. If any cannot
+   be, no case runs and the suite is refused (exit `2`); the refused
+   suite is recorded. A secret given to a case's input is redacted
+   everywhere, like any other.
+3. **Cases**, in the suite's order. Each case's procedure has its own
+   pre-flight; a case it refuses is recorded as refused, with status
+   `error`, and the next case runs.
+
+Ctrl-C cancels the running case; the cases after it are recorded with
+status `canceled`, verdict `fail` and no run directory, and the suite's
+record is finished (exit `5`).
+
+```text
+testdata.outcomes Outcomes, including a case that expects the wrong one
+
+  ✓ within-limit  examples.outcomes  outcome created  passed  34ms
+  ✓ over-limit  examples.outcomes  outcome quota-exceeded  passed  36ms
+  ✗ wrong-expectation  examples.outcomes  outcome quota-exceeded (expected created)  passed  31ms
+      run record: dart-artifacts/run-20261215T032420Z-41e87f/cases/wrong-expectation
+
+failed in 103ms: 2 passed, 1 failed
+run-20261215T032420Z-41e87f recorded in dart-artifacts/run-20261215T032420Z-41e87f
+```
+
+### `dart test` exit codes
+
+The first that applies:
+
+| Code | Meaning |
+|---|---|
+| `2` | A usage error, an invalid definition, a run directory that is not empty, or a reference in the cases' inputs that cannot be resolved. No case ran. |
+| `5` | A case errored or was refused, the suite was canceled, or a run record could not be written. |
+| `4` | A case is incomplete. |
+| `3` | A case is unclassified. |
+| `1` | A case failed, or ended with an outcome it did not expect. |
+| `0` | Every case passed. |
+
+### The suite's record
+
+```text
+dart-artifacts/run-20261215T032420Z-41e87f/
+├── manifest.json        "kind": "suite"; the cases, and the suite's own files
+├── events.jsonl         suite.started, case.started, case.finished, suite.finished
+├── results.json         the suite's result, as dart test --format json prints it
+├── junit.xml            one testcase per case
+├── definitions/         the suite, and the procedures its cases ran
+└── cases/
+    └── <case id>/       the case's own run record, as dart run writes it
+```
+
+`results.json` has the suite's `run_id`, `suite`, `title`, `status` (the
+worst of its cases'), `started`, `ended`, `duration_ms`, `run_dir`, and
+`cases`, each with `id`, `procedure`, `expected_outcome`, `outcome`,
+`status`, `verdict`, `refused`, `error`, `duration_ms`, `run_id` and
+`run_dir`. The manifest lists the cases with their record's directory,
+relative to the suite's; its `files` are the suite's own, and each case's
+manifest lists the case's.
 
 ## Files
 
@@ -548,6 +782,8 @@ steps:
 - `decide:` names outcomes that are defined and are not the default.
 - A name may appear only once in a `decide:`.
 - `then:` steps cannot decide.
+- An action step that decides outcomes needs assertions of its own: they
+  define the happy path, which DART tells apart from the outcomes.
 
 **Assertions on outcomes:**
 
@@ -704,6 +940,8 @@ cases:
     inputs: { username: test-admin, password: incorrect-password }
     expect: { outcome: invalid-credentials }
 ```
+
+Run a suite with [`dart test`](#suites-and-dart-test).
 
 - **`procedure`:** each case names a procedure, which must be among the
   files given to `dart validate`.

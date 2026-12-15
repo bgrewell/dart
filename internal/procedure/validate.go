@@ -169,13 +169,13 @@ func (v *procValidator) decisions() {
 
 // ambiguity reports, for a decision point, outcomes that would match at
 // the same time because their assertions are identical, and an action step
-// whose happy path cannot lose.
+// with no happy path to tell them from.
 func (v *procValidator) ambiguity(s *Step) {
 	if s.Decide == nil {
 		return
 	}
 	if s.Action != nil && len(s.Assert) == 0 && len(s.Decide.Outcomes) > 0 {
-		v.warnf(s.Decide.Pos, "step %q decides outcomes but has no assertions of its own: with nothing to wait for, the happy path matches at once and the outcomes are never reached", s.ID)
+		v.errorf(s.Decide.Pos, "step %q decides outcomes but has no assertions of its own: its assertions define the happy path, which DART tells apart from the outcomes it decides", s.ID)
 	}
 	type seen struct {
 		name string

@@ -91,22 +91,50 @@ type File struct {
 
 // Manifest is the run record's manifest.json.
 type Manifest struct {
-	ManifestVersion int            `json:"manifest_version"`
-	RunID           string         `json:"run_id"`
-	Procedure       string         `json:"procedure"`
-	Started         time.Time      `json:"started"`
-	Ended           time.Time      `json:"ended"`
-	Status          string         `json:"status"`
-	Outcome         string         `json:"outcome,omitempty"`
-	Completion      Completion     `json:"completion"`
-	DART            Build          `json:"dart"`
-	Host            Host           `json:"host"`
-	Definitions     []Definition   `json:"definitions"`
-	Inputs          map[string]any `json:"inputs"`
-	EnvValues       map[string]any `json:"env_values"`
+	ManifestVersion int `json:"manifest_version"`
+	// Kind is procedure for a procedure's run, suite for a suite's.
+	Kind        string         `json:"kind"`
+	RunID       string         `json:"run_id"`
+	Procedure   string         `json:"procedure,omitempty"`
+	Suite       string         `json:"suite,omitempty"`
+	Started     time.Time      `json:"started"`
+	Ended       time.Time      `json:"ended"`
+	Status      string         `json:"status"`
+	Outcome     string         `json:"outcome,omitempty"`
+	Completion  Completion     `json:"completion"`
+	DART        Build          `json:"dart"`
+	Host        Host           `json:"host"`
+	Definitions []Definition   `json:"definitions"`
+	Inputs      map[string]any `json:"inputs"`
+	EnvValues   map[string]any `json:"env_values"`
 	// Secrets names the secrets the run used, never their values.
 	Secrets []string `json:"secrets"`
-	Files   []File   `json:"files"`
+	// Cases are a suite's cases, each with its own run record under
+	// cases/; files lists only the suite's own files.
+	Cases []ManifestCase `json:"cases,omitempty"`
+	Files []File         `json:"files"`
+}
+
+// The kinds of run record.
+const (
+	RecordProcedure = "procedure"
+	RecordSuite     = "suite"
+)
+
+// CasesDir holds a suite run's case records, one directory per case.
+const CasesDir = "cases"
+
+// ManifestCase is a case of a suite run.
+type ManifestCase struct {
+	ID              string `json:"id"`
+	Procedure       string `json:"procedure"`
+	ExpectedOutcome string `json:"expected_outcome"`
+	Outcome         string `json:"outcome,omitempty"`
+	Status          string `json:"status,omitempty"`
+	Verdict         string `json:"verdict"`
+	// RunDir is the case's record, relative to the suite's; empty for a
+	// case that did not run.
+	RunDir string `json:"run_dir,omitempty"`
 }
 
 // AddDefinition copies a definition file into definitions/, redacted as
@@ -171,51 +199,105 @@ type Meta struct {
 // problem, including a failure to write an event earlier; it does
 // nothing the second time.
 func (r *Recorder) Finish(res *engine.RunResult, completion Completion, meta Meta) error {
-	r.mu.Lock()
-	if r.finished {
-		r.mu.Unlock()
+	if !r.finishing() {
 		return nil
 	}
+	res.RunDir = r.dir
+	errs := []error{r.closeEvents()}
+	errs = append(errs, r.writeResults(res, func() ([]byte, error) { return RenderJUnit(res) }))
+	m := r.baseManifest(completion, meta)
+	m.Kind, m.RunID, m.Procedure = RecordProcedure, res.RunID, res.Procedure
+	m.Started, m.Ended, m.Status, m.Outcome = res.Started.UTC(), res.Ended.UTC(), string(res.Status), res.Outcome
+	errs = append(errs, r.writeManifest(m, ""))
+	return errors.Join(errs...)
+}
+
+// FinishSuite ends a suite run's record as Finish ends a procedure's:
+// results.json holds the suite's result, junit.xml a testcase per case,
+// and manifest.json lists the cases, whose records are under cases/,
+// and the suite's own files. It sets res.RunDir.
+func (r *Recorder) FinishSuite(res *engine.SuiteResult, completion Completion, meta Meta) error {
+	if !r.finishing() {
+		return nil
+	}
+	res.RunDir = r.dir
+	errs := []error{r.closeEvents()}
+	errs = append(errs, r.writeResults(res, func() ([]byte, error) { return RenderSuiteJUnit(res) }))
+	m := r.baseManifest(completion, meta)
+	m.Kind, m.RunID, m.Suite = RecordSuite, res.RunID, res.Suite
+	m.Started, m.Ended, m.Status = res.Started.UTC(), res.Ended.UTC(), string(res.Status)
+	m.Cases = []ManifestCase{}
+	for _, c := range res.Cases {
+		mc := ManifestCase{ID: c.ID, Procedure: c.Procedure, ExpectedOutcome: c.ExpectedOutcome, Outcome: c.Outcome, Status: string(c.Status), Verdict: c.Verdict}
+		if c.RunDir != "" {
+			if rel, err := filepath.Rel(r.dir, c.RunDir); err == nil {
+				mc.RunDir = filepath.ToSlash(rel)
+			}
+		}
+		m.Cases = append(m.Cases, mc)
+	}
+	errs = append(errs, r.writeManifest(m, CasesDir))
+	return errors.Join(errs...)
+}
+
+// finishing marks the record finished, and reports whether it was not
+// already.
+func (r *Recorder) finishing() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finished {
+		return false
+	}
 	r.finished = true
+	return true
+}
+
+// closeEvents closes the event stream, returning any failure to write it.
+func (r *Recorder) closeEvents() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	errs := []error{r.eventErr}
 	if r.events != nil {
 		errs = append(errs, r.events.Close())
 		r.events = nil
 	}
-	r.mu.Unlock()
+	return errors.Join(errs...)
+}
 
-	res.RunDir = r.dir
+// writeResults writes results.json and junit.xml.
+func (r *Recorder) writeResults(res any, junit func() ([]byte, error)) error {
+	var errs []error
 	if data, err := json.MarshalIndent(res, "", "  "); err != nil {
 		errs = append(errs, err)
 	} else {
 		errs = append(errs, r.writeRecordFile(ResultsFile, append(data, '\n'), fileInfo{kind: KindRecord, source: SourceDART, mediaType: "application/json"}))
 	}
-	if data, err := RenderJUnit(res); err != nil {
+	if data, err := junit(); err != nil {
 		errs = append(errs, err)
 	} else {
 		errs = append(errs, r.writeRecordFile(JUnitFile, data, fileInfo{kind: KindRecord, source: SourceDART, mediaType: "application/xml"}))
 	}
-	m, err := r.manifest(res, completion, meta)
-	errs = append(errs, err)
-	if data, err := json.MarshalIndent(m, "", "  "); err != nil {
-		errs = append(errs, err)
-	} else if _, err := artifacts.WriteFileAtomic(filepath.Join(r.dir, artifacts.ManifestFile), append(data, '\n')); err != nil {
-		errs = append(errs, err)
-	}
 	return errors.Join(errs...)
 }
 
-// manifest builds the manifest from the result and the files on disk.
-func (r *Recorder) manifest(res *engine.RunResult, completion Completion, meta Meta) (*Manifest, error) {
+// writeManifest lists the record's files, except those under skip, into
+// m and writes it.
+func (r *Recorder) writeManifest(m *Manifest, skip string) error {
+	files, err := r.listFiles(skip)
+	m.Files = files
+	data, mErr := json.MarshalIndent(m, "", "  ")
+	if mErr != nil {
+		return errors.Join(err, mErr)
+	}
+	_, wErr := artifacts.WriteFileAtomic(filepath.Join(r.dir, artifacts.ManifestFile), append(data, '\n'))
+	return errors.Join(err, wErr)
+}
+
+// baseManifest is the manifest's run-independent part.
+func (r *Recorder) baseManifest(completion Completion, meta Meta) *Manifest {
 	red := r.opts.Redactor
 	m := &Manifest{
 		ManifestVersion: ManifestVersion,
-		RunID:           res.RunID,
-		Procedure:       res.Procedure,
-		Started:         res.Started.UTC(),
-		Ended:           res.Ended.UTC(),
-		Status:          string(res.Status),
-		Outcome:         res.Outcome,
 		Completion:      completion,
 		DART:            meta.Build,
 		Host:            Host{OS: runtime.GOOS, Arch: runtime.GOARCH},
@@ -237,24 +319,35 @@ func (r *Recorder) manifest(res *engine.RunResult, completion Completion, meta M
 	}
 	r.mu.Lock()
 	m.Definitions = append([]Definition{}, r.definitions...)
+	r.mu.Unlock()
+	return m
+}
+
+// listFiles lists the files in the record's directory, but for the manifest,
+// temporary files and the directory skip, if given.
+func (r *Recorder) listFiles(skip string) ([]File, error) {
+	r.mu.Lock()
 	known := make(map[string]fileInfo, len(r.files))
 	for k, v := range r.files {
 		known[k] = v
 	}
 	r.mu.Unlock()
-
+	files := []File{}
 	err := filepath.WalkDir(r.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
-		}
-		if !d.Type().IsRegular() {
-			return nil
 		}
 		rel, err := filepath.Rel(r.dir, p)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if d.IsDir() && skip != "" && rel == skip {
+			return filepath.SkipDir
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		if rel == artifacts.ManifestFile || strings.HasPrefix(path.Base(rel), ".") {
 			return nil
 		}
@@ -275,14 +368,14 @@ func (r *Recorder) manifest(res *engine.RunResult, completion Completion, meta M
 		if f.MediaType == "" {
 			f.MediaType = mediaType(rel, nil)
 		}
-		m.Files = append(m.Files, f)
+		files = append(files, f)
 		return nil
 	})
-	sort.Slice(m.Files, func(i, j int) bool { return m.Files[i].Path < m.Files[j].Path })
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	if err != nil {
 		err = fmt.Errorf("listing the run directory: %w", err)
 	}
-	return m, err
+	return files, err
 }
 
 func hashFile(p string) (string, int64, error) {

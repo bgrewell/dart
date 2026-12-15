@@ -25,6 +25,9 @@ const (
 	StepFailed  StepStatus = "failed"
 	StepError   StepStatus = "error"
 	StepSkipped StepStatus = "skipped"
+	// StepUnclassified: a decision point where nothing passed before its
+	// timeout.
+	StepUnclassified StepStatus = "unclassified"
 )
 
 // RunResult is the result of running a procedure. Every string in it has
@@ -40,7 +43,14 @@ type RunResult struct {
 	Ended      time.Time      `json:"ended"`
 	DurationMS int64          `json:"duration_ms"`
 	Inputs     map[string]any `json:"inputs"`
-	Steps      []*StepResult  `json:"steps"`
+	// Steps are the main steps, then the reached outcome's then: steps.
+	Steps []*StepResult `json:"steps"`
+	// Assertions are the default outcome's, run once as the final check
+	// when the main steps finish.
+	Assertions []*AssertionResult `json:"assertions,omitempty"`
+	// Decision says how the run reached its outcome, or why it reached
+	// none.
+	Decision *RunDecision `json:"decision,omitempty"`
 	// RunDir is the run record's directory, when the run keeps one.
 	RunDir string `json:"run_dir,omitempty"`
 	// Interrupted is set when the run stopped on an internal error rather
@@ -57,16 +67,82 @@ func (r *RunResult) Counts() map[StepStatus]int {
 	return out
 }
 
+// The results of a decision.
+const (
+	// DecisionContinue: the step's own assertions passed, so the run goes
+	// on along the happy path.
+	DecisionContinue = "continue"
+	// DecisionOutcome: an outcome's assertions passed.
+	DecisionOutcome = "outcome"
+	// DecisionCompleted: the main steps finished, reaching the default
+	// outcome. Only a RunDecision has it.
+	DecisionCompleted = "completed"
+	// DecisionUnclassified: nothing passed before the timeout.
+	DecisionUnclassified = "unclassified"
+	// DecisionAmbiguous: more than one set passed in the same round, which
+	// is an error in the definition.
+	DecisionAmbiguous = "ambiguous"
+	// DecisionError: the decision could not be made, because an assertion
+	// could not be evaluated or the run was canceled.
+	DecisionError = "error"
+)
+
+// SetHappyPath names a step's own assertions among the sets a decision
+// weighs; the others are named by their outcome.
+const SetHappyPath = "continue"
+
+// RunDecision is how a run reached its outcome.
+type RunDecision struct {
+	// Result is outcome, completed, unclassified, ambiguous or error.
+	Result string `json:"result"`
+	// Step is the decision point, for every result but completed.
+	Step    string `json:"step,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// StepDecision is a decision point's evaluation.
+type StepDecision struct {
+	// Result is continue, outcome, unclassified, ambiguous or error.
+	Result  string `json:"result"`
+	Outcome string `json:"outcome,omitempty"`
+	// TimeoutMS is how long the decision could take; Live says whether
+	// any assertion could change its answer, which makes it poll.
+	TimeoutMS int64           `json:"timeout_ms"`
+	Live      bool            `json:"live"`
+	Rounds    []DecisionRound `json:"rounds"`
+}
+
+// DecisionRound is one evaluation of every set a decision weighs.
+type DecisionRound struct {
+	Round int `json:"round"`
+	// AtMS is how long after the action the round ran.
+	AtMS int64           `json:"at_ms"`
+	Sets []SetEvaluation `json:"sets"`
+}
+
+// SetEvaluation is one set's evaluation in a round: the step's own
+// assertions (SetHappyPath) or an outcome's.
+type SetEvaluation struct {
+	Set        string             `json:"set"`
+	Passed     bool               `json:"passed"`
+	Assertions []*AssertionResult `json:"assertions"`
+}
+
 // StepResult is the result of one step.
 type StepResult struct {
-	ID         string             `json:"id"`
-	Title      string             `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Outcome is set on a then: step: the outcome it belongs to.
+	Outcome    string             `json:"outcome,omitempty"`
 	Status     StepStatus         `json:"status"`
 	Error      string             `json:"error,omitempty"`
 	DurationMS int64              `json:"duration_ms"`
 	Action     *ActionResult      `json:"action,omitempty"`
 	Assertions []*AssertionResult `json:"assertions,omitempty"`
 	Outputs    map[string]any     `json:"outputs,omitempty"`
+	// Decision is set on a step that decides outcomes.
+	Decision *StepDecision `json:"decision,omitempty"`
 }
 
 // ActionResult is the result of a step's action.
@@ -82,9 +158,11 @@ type ActionResult struct {
 // the step's assert list. The assertion an action makes implicitly, such
 // as that a command exited 0, has index -1 and Implicit set.
 type AssertionResult struct {
-	Index    int        `json:"index"`
-	Type     string     `json:"type"`
-	Implicit bool       `json:"implicit,omitempty"`
+	Index    int    `json:"index"`
+	Type     string `json:"type"`
+	Implicit bool   `json:"implicit,omitempty"`
+	// Outcome is set on an assertion of an outcome.
+	Outcome  string     `json:"outcome,omitempty"`
 	Status   StepStatus `json:"status"`
 	Expected string     `json:"expected,omitempty"`
 	Actual   string     `json:"actual,omitempty"`

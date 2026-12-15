@@ -38,35 +38,114 @@ type junitMessage struct {
 }
 
 // RenderJUnit renders a run's result as JUnit XML: one testsuite for the
-// procedure and one testcase per step, named "<id>: <title>", with the
+// procedure and one testcase per step, named "<id>: <title>", or
+// "<outcome>/<id>: <title>" for an outcome's then: steps, with the
 // procedure's id as classname. A failed step's failure lists its failed
-// assertions with what was expected and found; an errored step's error
-// carries the step's error; a skipped step is skipped. It reads only the
-// result, so it renders a results.json read back as well.
+// assertions with what was expected and found; an errored or
+// unclassified step's error carries the step's error; a skipped step is
+// skipped. The default outcome's final check, when it has assertions, is
+// one more testcase, "<outcome>: final check". It reads only the result,
+// so it renders a results.json read back as well.
 func RenderJUnit(res *engine.RunResult) ([]byte, error) {
-	counts := res.Counts()
 	suite := junitTestsuite{
 		Name:      report.SanitizeXML(res.Procedure),
-		Tests:     len(res.Steps),
-		Failures:  counts[engine.StepFailed],
-		Errors:    counts[engine.StepError],
-		Skipped:   counts[engine.StepSkipped],
 		Time:      seconds(res.DurationMS),
 		Timestamp: res.Started.UTC().Format("2006-01-02T15:04:05Z"),
 	}
+	add := func(tc junitTestcase) {
+		suite.Tests++
+		switch {
+		case tc.Failure != nil:
+			suite.Failures++
+		case tc.Error != nil:
+			suite.Errors++
+		case tc.Skipped != nil:
+			suite.Skipped++
+		}
+		suite.Testcases = append(suite.Testcases, tc)
+	}
 	for _, s := range res.Steps {
+		name := s.ID + ": " + s.Title
+		if s.Outcome != "" {
+			name = s.Outcome + "/" + name
+		}
 		tc := junitTestcase{
-			Name:      report.SanitizeXML(s.ID + ": " + s.Title),
+			Name:      report.SanitizeXML(name),
 			Classname: report.SanitizeXML(res.Procedure),
 			Time:      seconds(s.DurationMS),
 		}
 		switch s.Status {
 		case engine.StepFailed:
-			tc.Failure = &junitMessage{Message: "checks failed", Body: report.SanitizeXML(failedAssertions(s))}
+			tc.Failure = &junitMessage{Message: "checks failed", Body: report.SanitizeXML(failedAssertions(s.Assertions))}
 		case engine.StepError:
 			tc.Error = &junitMessage{Message: report.SanitizeXML(firstLine(s.Error)), Body: report.SanitizeXML(stepError(s))}
+		case engine.StepUnclassified:
+			tc.Error = &junitMessage{Message: "unclassified", Body: report.SanitizeXML(s.Error)}
 		case engine.StepSkipped:
 			tc.Skipped = &junitMessage{Message: "an earlier step did not pass"}
+		}
+		add(tc)
+	}
+	if len(res.Assertions) > 0 {
+		tc := junitTestcase{
+			Name:      report.SanitizeXML(res.Outcome + ": final check"),
+			Classname: report.SanitizeXML(res.Procedure),
+			Time:      seconds(0),
+		}
+		var errs []string
+		for _, a := range res.Assertions {
+			if a.Status == engine.StepError {
+				errs = append(errs, fmt.Sprintf("%s: %s", a.Type, a.Message))
+			}
+		}
+		switch body := failedAssertions(res.Assertions); {
+		case len(errs) > 0:
+			tc.Error = &junitMessage{Message: report.SanitizeXML(firstLine(errs[0])), Body: report.SanitizeXML(strings.Join(errs, "\n"))}
+		case body != "":
+			tc.Failure = &junitMessage{Message: "checks failed", Body: report.SanitizeXML(body)}
+		}
+		add(tc)
+	}
+	data, err := xml.MarshalIndent(suite, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(xml.Header), append(data, '\n')...), nil
+}
+
+// RenderSuiteJUnit renders a suite run's result as JUnit XML: one
+// testsuite for the suite and one testcase per case, named by its id,
+// with the suite's id as classname. A case that failed its expectation
+// is a failure saying why; one whose run errored, was refused or was
+// unclassified is an error; one canceled before it ran is skipped.
+func RenderSuiteJUnit(res *engine.SuiteResult) ([]byte, error) {
+	suite := junitTestsuite{
+		Name:      report.SanitizeXML(res.Suite),
+		Time:      seconds(res.DurationMS),
+		Timestamp: res.Started.UTC().Format("2006-01-02T15:04:05Z"),
+	}
+	for _, c := range res.Cases {
+		tc := junitTestcase{
+			Name:      report.SanitizeXML(c.ID),
+			Classname: report.SanitizeXML(res.Suite),
+			Time:      seconds(c.DurationMS),
+		}
+		suite.Tests++
+		body := report.SanitizeXML(caseDetail(c))
+		switch {
+		case c.Status == engine.RunCanceled && c.RunDir == "":
+			tc.Skipped = &junitMessage{Message: "the suite was canceled before the case ran"}
+			suite.Skipped++
+		case c.Passed():
+		case c.Refused:
+			tc.Error = &junitMessage{Message: "refused by pre-flight", Body: body}
+			suite.Errors++
+		case c.Status == engine.RunFailed || c.Status == engine.RunPassed:
+			tc.Failure = &junitMessage{Message: report.SanitizeXML(CaseMismatch(c)), Body: body}
+			suite.Failures++
+		default:
+			tc.Error = &junitMessage{Message: report.SanitizeXML(CaseMismatch(c)), Body: body}
+			suite.Errors++
 		}
 		suite.Testcases = append(suite.Testcases, tc)
 	}
@@ -77,14 +156,38 @@ func RenderJUnit(res *engine.RunResult) ([]byte, error) {
 	return append([]byte(xml.Header), append(data, '\n')...), nil
 }
 
+// CaseMismatch says, in a line, why a case did not meet its expectation:
+// the outcome and status it ended with against the outcome expected.
+func CaseMismatch(c *engine.CaseResult) string {
+	outcome := c.Outcome
+	if outcome == "" {
+		outcome = "no outcome"
+	} else {
+		outcome = "outcome " + outcome
+	}
+	return fmt.Sprintf("ended with %s, status %s (expected outcome %s, status passed)", outcome, c.Status, c.ExpectedOutcome)
+}
+
+// caseDetail is a case's error and where its record is.
+func caseDetail(c *engine.CaseResult) string {
+	var lines []string
+	if c.Error != "" {
+		lines = append(lines, c.Error)
+	}
+	if c.RunDir != "" {
+		lines = append(lines, "run record: "+c.RunDir)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func seconds(ms int64) string {
 	return fmt.Sprintf("%.3f", float64(ms)/1000)
 }
 
-// failedAssertions lists a step's failed assertions, one per line.
-func failedAssertions(s *engine.StepResult) string {
+// failedAssertions lists the failed assertions, one per line.
+func failedAssertions(list []*engine.AssertionResult) string {
 	var lines []string
-	for _, a := range s.Assertions {
+	for _, a := range list {
 		if a.Status != engine.StepFailed {
 			continue
 		}

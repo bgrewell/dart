@@ -36,6 +36,8 @@ Flags:
   --secrets file           a YAML file of secrets for {{secret.name}}; a
                            secret not in it is read from DART_SECRET_<NAME>
   --path dir               where to find a procedure given by id (default .)
+  --expect-outcome name    the outcome the run must end with to pass
+                           (default: the procedure's default outcome)
   --artifacts-dir dir      the run record's directory, which must be new or
                            empty (default dart-artifacts/<run id>)
   --format text|json       output format (default text)
@@ -45,9 +47,10 @@ Flags:
 Every input, env, secret and os reference is resolved before the first
 step runs; if any cannot be, nothing runs.
 
-Exit codes: 0 passed, 1 failed, 2 invalid definition, usage, or a value
-that cannot be resolved, 5 an action or infrastructure error, or the run
-was interrupted.
+Exit codes: 0 passed with the expected outcome, 1 failed or ended with
+another outcome, 2 invalid definition, usage, or a value that cannot be
+resolved, 3 unclassified, 5 an action or infrastructure error, two
+outcomes at once, or the run was interrupted. Suites run with dart test.
 `
 
 // runEnv is what dart run takes from the process, so tests can supply it.
@@ -91,14 +94,15 @@ func (kv *keyValues) Set(s string) error {
 }
 
 type runFlags struct {
-	inputs, env  keyValues
-	secrets      string
-	artifactsDir string
-	path         string
-	format       string
-	color        string
-	verbose      bool
-	target       string
+	inputs, env   keyValues
+	expectOutcome string
+	secrets       string
+	artifactsDir  string
+	path          string
+	format        string
+	color         string
+	verbose       bool
+	target        string
 }
 
 func parseRunFlags(args []string) (*runFlags, error) {
@@ -108,6 +112,7 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.Var(&f.inputs, "input", "")
 	fs.Var(&f.env, "env-value", "")
 	fs.StringVar(&f.secrets, "secrets", "", "")
+	fs.StringVar(&f.expectOutcome, "expect-outcome", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
 	fs.StringVar(&f.artifactsDir, "artifacts-dir", "", "")
 	fs.StringVar(&f.format, "format", "text", "")
@@ -164,65 +169,187 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err != nil {
 		return usageErr("%v", err)
 	}
+	if doc.Suite != nil {
+		return usageErr("%s is a suite: run it with dart test", f.target)
+	}
 	plan, compileIssues := engine.Compile(doc, reg)
 	issues = append(issues, compileIssues...)
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)
 		return exitcode.Usage
 	}
-
-	// The run record exists before pre-flight, so a refused run is
-	// recorded too
-	runID := engine.NewRunID(time.Now())
-	dir := f.artifactsDir
-	if dir == "" {
-		dir = filepath.Join(artifacts.RootDir, runID)
-	}
-	redactor := &engine.Redactor{}
-	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Procedure: doc.Procedure.ID, Redactor: redactor, Warn: stderr})
+	expected, err := expectedOutcome(plan, f.expectOutcome)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran\n", strings.TrimPrefix(err.Error(), runrecord.ErrNotEmpty.Error()+": "))
-		if errors.Is(err, runrecord.ErrNotEmpty) {
+		return usageErr("%v", err)
+	}
+
+	secrets, secretsErr := loadSecrets(f.secrets, env.lookupEnv)
+	prep := prepareRun(runRequest{
+		doc: doc, contributors: contributors, plan: plan, reg: reg,
+		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
+		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: &engine.Redactor{}, warn: stderr,
+	})
+	switch {
+	case prep.dirErr != nil:
+		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran\n", dirErrMessage(prep.dirErr))
+		if errors.Is(prep.dirErr, runrecord.ErrNotEmpty) {
 			return exitcode.Usage
 		}
 		return exitcode.Infrastructure
+	case prep.refusal != "":
+		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran; the refused run is recorded in %s\n", strings.ReplaceAll(prep.refusal, "\n", "\ndart run: "), prep.result.RunDir)
+		if prep.recordErr != nil {
+			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", prep.recordErr)
+		}
+		return exitcode.Usage
 	}
 
-	// Everything that stops a run before it starts is reported together
-	inputs, inputErr := engine.BindInputs(doc.Procedure, f.inputs.values, redactor)
-	secrets := &engine.Secrets{LookupEnv: env.lookupEnv}
-	var secretsErr error
-	if f.secrets != "" {
-		if secrets.File, secretsErr = engine.LoadSecretsFile(f.secrets); secretsErr == nil {
-			secrets.FilePath = f.secrets
+	var out *runPrinter
+	if f.format == "text" {
+		out = newRunPrinter(stdout, useColor(f.color, env.isTTY), f.verbose)
+		out.header(doc.Procedure)
+	}
+	result, recordErr := executeRun(ctx, prep.setup, func(sr *engine.StepResult) {
+		if out != nil {
+			out.step(sr)
+		}
+		if env.stepHook != nil {
+			env.stepHook(sr)
+		}
+	})
+	if f.format == "json" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			_, _ = fmt.Fprintf(stderr, "dart run: %v\n", err)
+		}
+	} else {
+		out.summary(result, expected)
+	}
+	if result.Interrupted && result.Error != "" {
+		_, _ = fmt.Fprintf(stderr, "dart run: %s; the run record is in %s\n", result.Error, result.RunDir)
+	}
+	code := runExitCode(result, expected)
+	if recordErr != nil {
+		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", recordErr)
+		if code == exitcode.Passed {
+			code = exitcode.Infrastructure
 		}
 	}
-	resolver := &engine.Resolver{Inputs: inputs, Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
+	return code
+}
+
+// expectedOutcome is the outcome a run must end with to pass: the one
+// --expect-outcome names, or the default.
+func expectedOutcome(plan *engine.Plan, flagValue string) (string, error) {
+	if flagValue == "" {
+		if plan.Default == nil {
+			return "", nil
+		}
+		return plan.Default.Outcome.Name, nil
+	}
+	if _, ok := plan.Outcomes[flagValue]; !ok {
+		names := make([]string, 0, len(plan.Procedure.Outcomes))
+		for _, o := range plan.Procedure.Outcomes {
+			names = append(names, o.Name)
+		}
+		return "", fmt.Errorf("--expect-outcome %s: procedure %s has no such outcome (it has %s)", flagValue, plan.Procedure.ID, strings.Join(names, ", "))
+	}
+	return flagValue, nil
+}
+
+// loadSecrets reads the secrets file, if one is given. A file that
+// cannot be read is reported with pre-flight's problems.
+func loadSecrets(file string, lookupEnv func(string) (string, bool)) (*engine.Secrets, error) {
+	secrets := &engine.Secrets{LookupEnv: lookupEnv}
+	if file == "" {
+		return secrets, nil
+	}
+	values, err := engine.LoadSecretsFile(file)
+	if err != nil {
+		return secrets, err
+	}
+	secrets.File, secrets.FilePath = values, file
+	return secrets, nil
+}
+
+func dirErrMessage(err error) string {
+	return strings.TrimPrefix(err.Error(), runrecord.ErrNotEmpty.Error()+": ")
+}
+
+// runRequest is one procedure run to make, for dart run or for a case of
+// dart test.
+type runRequest struct {
+	doc *procedure.Document
+	// contributors are the definition files the run uses: the
+	// procedure's, and those of the procedures it requires
+	contributors []*procedure.Document
+	plan         *engine.Plan
+	reg          *engine.Registry
+	inputs       map[string]string
+	env          map[string]string
+	secrets      *engine.Secrets
+	// secretsErr is a secrets file that could not be read, reported with
+	// pre-flight's problems
+	secretsErr error
+	lookupOS   func(string) (string, bool)
+	// dir is the run directory; empty means dart-artifacts/<run id>
+	dir      string
+	redactor *engine.Redactor
+	warn     io.Writer
+}
+
+// preparedRun is a run ready to start, or why it cannot.
+type preparedRun struct {
+	// setup is set whenever the record exists, refused runs included
+	setup *runSetup
+	// dirErr is a run directory that could not be used: nothing is
+	// recorded
+	dirErr error
+	// refusal is pre-flight's report of why the run cannot start; the
+	// refused run is recorded, with result
+	refusal   string
+	result    *engine.RunResult
+	recordErr error
+}
+
+// prepareRun creates the run's record, binds its inputs and runs
+// pre-flight. A refused run is recorded as such.
+func prepareRun(req runRequest) preparedRun {
+	runID := engine.NewRunID(time.Now())
+	dir := req.dir
+	if dir == "" {
+		dir = filepath.Join(artifacts.RootDir, runID)
+	}
+	proc := req.doc.Procedure
+	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Procedure: proc.ID, Redactor: req.redactor, Warn: req.warn})
+	if err != nil {
+		return preparedRun{dirErr: err}
+	}
+	inputs, inputErr := engine.BindInputs(proc, req.inputs, req.redactor)
+	resolver := &engine.Resolver{Inputs: inputs, Env: req.env, Secrets: req.secrets, LookupOS: req.lookupOS, Redactor: req.redactor}
 	meta := runrecord.Meta{
 		Build:     buildMeta(version, rev, date, debug.ReadBuildInfo),
-		EnvValues: f.env.values,
+		EnvValues: req.env,
 	}
-	for _, in := range doc.Procedure.Inputs {
+	for _, in := range proc.Inputs {
 		if in.Type == procedure.TypeSecret {
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	setup := runSetup{flags: f, doc: doc, contributors: contributors, plan: plan, resolver: resolver, redactor: redactor, rec: rec, meta: meta, runID: runID}
-	if err := errors.Join(inputErr, secretsErr, engine.Preflight(doc.Procedure, reg, resolver)); err != nil {
-		msg := redactor.String(err.Error())
-		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran; the refused run is recorded in %s\n", strings.ReplaceAll(msg, "\n", "\ndart run: "), dir)
-		if err := recordRefused(setup, msg); err != nil {
-			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", redactor.String(err.Error()))
-		}
-		return exitcode.Usage
+	setup := &runSetup{doc: req.doc, contributors: req.contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID}
+	if err := errors.Join(inputErr, req.secretsErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
+		msg := req.redactor.String(err.Error())
+		result, recordErr := recordRefused(setup, msg)
+		return preparedRun{setup: setup, refusal: msg, result: result, recordErr: recordErr}
 	}
-	return runRecorded(ctx, setup, stdout, stderr, env)
+	return preparedRun{setup: setup}
 }
 
 // recordRefused finishes the record of a run pre-flight refused: no step
 // ran, so every step is skipped, and the result's error is pre-flight's
 // report.
-func recordRefused(s runSetup, msg string) error {
+func recordRefused(s *runSetup, msg string) (*engine.RunResult, error) {
 	now := time.Now()
 	result := &engine.RunResult{RunID: s.runID, Procedure: s.doc.Procedure.ID, Title: s.doc.Procedure.Title,
 		Status: engine.RunError, Error: msg, Started: now, Ended: now, Inputs: map[string]any{}, Steps: []*engine.StepResult{}}
@@ -242,16 +369,20 @@ func recordRefused(s runSetup, msg string) error {
 	s.meta.Inputs = result.Inputs
 	s.meta.Secrets = s.resolver.SecretNames()
 	errs = append(errs, s.rec.Finish(result, runrecord.Refused, s.meta))
-	return errors.Join(errs...)
+	return result, redactedErr(s.redactor, errors.Join(errs...))
+}
+
+func redactedErr(r *engine.Redactor, err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(r.String(err.Error()))
 }
 
 // runSetup is a run ready to start: validated, pre-flighted, and with its
 // record created.
 type runSetup struct {
-	flags *runFlags
-	doc   *procedure.Document
-	// contributors are the definition files the run uses: the
-	// procedure's, and those of the procedures it requires
+	doc          *procedure.Document
 	contributors []*procedure.Document
 	plan         *engine.Plan
 	resolver     *engine.Resolver
@@ -261,17 +392,21 @@ type runSetup struct {
 	runID        string
 }
 
-// runRecorded runs the plan and finishes its record, whatever happens:
-// a run that fails, is canceled or panics still leaves results.json,
-// junit.xml and manifest.json beside its events.
-func runRecorded(ctx context.Context, s runSetup, stdout, stderr io.Writer, env runEnv) (code int) {
-	f, rec := s.flags, s.rec
+// executeRun runs the plan and finishes its record, whatever happens: a
+// run that fails, is canceled or panics still leaves results.json,
+// junit.xml and manifest.json beside its events. onStep sees each step's
+// result as it ends. A panic ends the run as interrupted, with status
+// error. The returned error is a problem writing the record, redacted.
+func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult)) (result *engine.RunResult, recordErr error) {
+	rec := s.rec
 	started := time.Now()
 	var seen []*engine.StepResult
-	finish := func(result *engine.RunResult, completion runrecord.Completion) error {
-		s.meta.Inputs = result.Inputs
+	errs := []error{}
+	finish := func(r *engine.RunResult, completion runrecord.Completion) {
+		s.meta.Inputs = r.Inputs
 		s.meta.Secrets = s.resolver.SecretNames()
-		return rec.Finish(result, completion, s.meta)
+		errs = append(errs, rec.Finish(r, completion, s.meta))
+		recordErr = redactedErr(s.redactor, errors.Join(errs...))
 	}
 	defer func() {
 		p := recover()
@@ -279,51 +414,42 @@ func runRecorded(ctx context.Context, s runSetup, stdout, stderr io.Writer, env 
 			return
 		}
 		// What the executor did not finish: the steps reported so far,
-		// and the rest as skipped
-		result := &engine.RunResult{RunID: s.runID, Procedure: s.doc.Procedure.ID, Title: s.doc.Procedure.Title,
+		// and the main steps after them as skipped
+		result = &engine.RunResult{RunID: s.runID, Procedure: s.doc.Procedure.ID, Title: s.doc.Procedure.Title,
 			Status: engine.RunError, Started: started, Ended: time.Now(), Inputs: map[string]any{}, Steps: seen,
-			Error: s.redactor.String(fmt.Sprintf("internal error: %v", p))}
+			Error: s.redactor.String(fmt.Sprintf("internal error: %v", p)), Interrupted: true}
 		for k, v := range s.resolver.Inputs {
 			result.Inputs[k] = s.redactor.Value(v)
 		}
-		for _, ps := range s.plan.Steps[len(seen):] {
-			result.Steps = append(result.Steps, &engine.StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: engine.StepSkipped})
+		ran := map[string]bool{}
+		for _, sr := range seen {
+			ran[sr.ID] = true
+		}
+		for _, ps := range s.plan.Steps {
+			if !ran[ps.Step.ID] {
+				result.Steps = append(result.Steps, &engine.StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: engine.StepSkipped})
+			}
 		}
 		result.DurationMS = result.Ended.Sub(result.Started).Milliseconds()
 		rec.Event(engine.Event{Type: engine.EventRunFinished, Status: string(result.Status), Message: result.Error})
-		if err := finish(result, runrecord.Interrupted); err != nil {
-			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
-		}
-		_, _ = fmt.Fprintf(stderr, "dart run: %s; the run record is in %s\n", result.Error, rec.Dir())
-		code = exitcode.Infrastructure
+		finish(result, runrecord.Interrupted)
 	}()
 
 	for _, d := range s.contributors {
-		if err := rec.AddDefinition(d); err != nil {
-			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
-		}
+		errs = append(errs, rec.AddDefinition(d))
 	}
 	opts := []engine.ExecutorOption{
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),
 		engine.OnEvent(rec.Event),
+		engine.OnStepFinished(func(sr *engine.StepResult) {
+			seen = append(seen, sr)
+			if onStep != nil {
+				onStep(sr)
+			}
+		}),
 	}
-	var out *runPrinter
-	if f.format == "text" {
-		out = newRunPrinter(stdout, useColor(f.color, env.isTTY), f.verbose)
-		out.header(s.doc.Procedure)
-	}
-	opts = append(opts, engine.OnStepFinished(func(sr *engine.StepResult) {
-		seen = append(seen, sr)
-		if out != nil {
-			out.step(sr)
-		}
-		if env.stepHook != nil {
-			env.stepHook(sr)
-		}
-	}))
-	result := engine.NewExecutor(s.resolver, s.redactor, opts...).Run(ctx, s.plan)
-
+	result = engine.NewExecutor(s.resolver, s.redactor, opts...).Run(ctx, s.plan)
 	completion := runrecord.Completed
 	switch {
 	case result.Status == engine.RunCanceled:
@@ -331,31 +457,19 @@ func runRecorded(ctx context.Context, s runSetup, stdout, stderr io.Writer, env 
 	case result.Interrupted:
 		completion = runrecord.Interrupted
 	}
-	recordErr := finish(result, completion)
-
-	if f.format == "json" {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(result); err != nil {
-			_, _ = fmt.Fprintf(stderr, "dart run: %v\n", err)
-		}
-	} else {
-		out.summary(result)
-	}
-	code = runExitCode(result.Status)
-	if recordErr != nil {
-		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", s.redactor.String(recordErr.Error()))
-		if code == exitcode.Passed {
-			code = exitcode.Infrastructure
-		}
-	}
-	return code
+	finish(result, completion)
+	return result, recordErr
 }
 
-// runExitCode maps a run status to the process exit code.
-func runExitCode(s engine.RunStatus) int {
-	switch s {
+// runExitCode maps how a run ended to the process exit code. A run
+// passes only when its status is passed and it ended with the expected
+// outcome.
+func runExitCode(res *engine.RunResult, expected string) int {
+	switch res.Status {
 	case engine.RunPassed:
+		if res.Outcome != expected {
+			return exitcode.Failed
+		}
 		return exitcode.Passed
 	case engine.RunFailed:
 		return exitcode.Failed

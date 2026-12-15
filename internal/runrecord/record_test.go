@@ -378,3 +378,83 @@ func TestRenderJUnit(t *testing.T) {
 	assert.Equal(t, "connection refused\ndetail", tc[2].Error.Body)
 	require.NotNil(t, tc[3].Skipped)
 }
+
+// then: steps are named by their outcome, an unclassified step is an
+// error, and the default outcome's final check is a testcase of its own.
+func TestRenderJUnitOutcomes(t *testing.T) {
+	res := &engine.RunResult{Procedure: "demo.p", Outcome: "full",
+		Steps: []*engine.StepResult{
+			{ID: "a", Title: "A", Status: engine.StepPassed},
+			{ID: "b", Title: "B", Status: engine.StepSkipped},
+			{ID: "t", Title: "T", Outcome: "full", Status: engine.StepPassed},
+		}}
+	data, err := RenderJUnit(res)
+	require.NoError(t, err)
+	var suite junitTestsuite
+	require.NoError(t, xml.Unmarshal(data, &suite))
+	assert.Equal(t, "full/t: T", suite.Testcases[2].Name)
+
+	res = &engine.RunResult{Procedure: "demo.p", Outcome: "ok",
+		Steps:      []*engine.StepResult{{ID: "a", Title: "A", Status: engine.StepUnclassified, Error: "step \"a\" is unclassified: nothing passed"}},
+		Assertions: []*engine.AssertionResult{{Type: "cli.contains", Status: engine.StepFailed, Expected: "x", Actual: "y", Outcome: "ok"}}}
+	data, err = RenderJUnit(res)
+	require.NoError(t, err)
+	suite = junitTestsuite{}
+	require.NoError(t, xml.Unmarshal(data, &suite))
+	assert.Equal(t, []int{2, 1, 1, 0}, []int{suite.Tests, suite.Failures, suite.Errors, suite.Skipped})
+	require.NotNil(t, suite.Testcases[0].Error)
+	assert.Equal(t, "unclassified", suite.Testcases[0].Error.Message)
+	assert.Equal(t, "ok: final check", suite.Testcases[1].Name)
+	require.NotNil(t, suite.Testcases[1].Failure)
+	assert.Equal(t, "cli.contains: expected x, got y", suite.Testcases[1].Failure.Body)
+}
+
+func TestRenderSuiteJUnit(t *testing.T) {
+	res := &engine.SuiteResult{Suite: "s", DurationMS: 2000, Cases: []*engine.CaseResult{
+		{ID: "ok", ExpectedOutcome: "success", Outcome: "success", Status: engine.RunPassed, Verdict: engine.VerdictPass},
+		{ID: "wrong", ExpectedOutcome: "success", Outcome: "full", Status: engine.RunPassed, Verdict: engine.VerdictFail, RunDir: "/r/cases/wrong"},
+		{ID: "refused", ExpectedOutcome: "success", Status: engine.RunError, Refused: true, Verdict: engine.VerdictFail, Error: "env.x is not set"},
+		{ID: "uncl", ExpectedOutcome: "success", Status: engine.RunUnclassified, Verdict: engine.VerdictFail},
+		{ID: "later", ExpectedOutcome: "success", Status: engine.RunCanceled, Verdict: engine.VerdictFail},
+	}}
+	data, err := RenderSuiteJUnit(res)
+	require.NoError(t, err)
+	var suite junitTestsuite
+	require.NoError(t, xml.Unmarshal(data, &suite))
+	assert.Equal(t, []int{5, 1, 2, 1}, []int{suite.Tests, suite.Failures, suite.Errors, suite.Skipped})
+	tc := suite.Testcases
+	assert.Nil(t, tc[0].Failure)
+	require.NotNil(t, tc[1].Failure)
+	assert.Equal(t, "ended with outcome full, status passed (expected outcome success, status passed)", tc[1].Failure.Message)
+	assert.Equal(t, "run record: /r/cases/wrong", tc[1].Failure.Body)
+	require.NotNil(t, tc[2].Error)
+	assert.Equal(t, "refused by pre-flight", tc[2].Error.Message)
+	assert.Equal(t, "env.x is not set", tc[2].Error.Body)
+	require.NotNil(t, tc[3].Error)
+	assert.Equal(t, "ended with no outcome, status unclassified (expected outcome success, status passed)", tc[3].Error.Message)
+	assert.NotNil(t, tc[4].Skipped)
+	assert.Equal(t, "s", tc[0].Classname)
+}
+
+func TestSuiteStatus(t *testing.T) {
+	c := func(s engine.RunStatus, outcome string) *engine.CaseResult {
+		return &engine.CaseResult{Status: s, Outcome: outcome, ExpectedOutcome: "ok"}
+	}
+	tests := []struct {
+		name  string
+		cases []*engine.CaseResult
+		want  engine.RunStatus
+	}{
+		{"all passed", []*engine.CaseResult{c(engine.RunPassed, "ok")}, engine.RunPassed},
+		{"an unexpected outcome fails", []*engine.CaseResult{c(engine.RunPassed, "ok"), c(engine.RunPassed, "other")}, engine.RunFailed},
+		{"unclassified over failed", []*engine.CaseResult{c(engine.RunFailed, "ok"), c(engine.RunUnclassified, "")}, engine.RunUnclassified},
+		{"incomplete over unclassified", []*engine.CaseResult{c(engine.RunIncomplete, ""), c(engine.RunUnclassified, "")}, engine.RunIncomplete},
+		{"error over incomplete", []*engine.CaseResult{c(engine.RunIncomplete, ""), c(engine.RunError, "")}, engine.RunError},
+		{"no cases", nil, engine.RunPassed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, engine.SuiteStatus(tt.cases))
+		})
+	}
+}

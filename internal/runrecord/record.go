@@ -48,8 +48,11 @@ const (
 
 // Options configure a Recorder.
 type Options struct {
-	RunID     string
+	RunID string
+	// Procedure is the procedure a run runs; Suite, instead, the suite
+	// a suite run runs.
 	Procedure string
+	Suite     string
 	// Redactor removes the run's secrets from everything written.
 	Redactor *engine.Redactor
 	// Now supplies timestamps; nil means time.Now.
@@ -133,7 +136,9 @@ type eventLine struct {
 	Seq           int             `json:"seq"`
 	Time          string          `json:"time"`
 	Type          string          `json:"type"`
-	Procedure     string          `json:"procedure"`
+	Procedure     string          `json:"procedure,omitempty"`
+	Suite         string          `json:"suite,omitempty"`
+	Case          string          `json:"case,omitempty"`
 	Step          string          `json:"step,omitempty"`
 	Action        string          `json:"action,omitempty"`
 	Assertion     string          `json:"assertion,omitempty"`
@@ -143,6 +148,7 @@ type eventLine struct {
 	DurationMS    *int64          `json:"duration_ms,omitempty"`
 	Message       string          `json:"message,omitempty"`
 	Output        string          `json:"output,omitempty"`
+	Outcome       string          `json:"outcome,omitempty"`
 	Value         json.RawMessage `json:"value,omitempty"`
 	Artifacts     []string        `json:"artifacts"`
 }
@@ -164,6 +170,8 @@ func (r *Recorder) Event(ev engine.Event) {
 		Time:          r.opts.Now().UTC().Format(time.RFC3339Nano),
 		Type:          string(ev.Type),
 		Procedure:     r.opts.Procedure,
+		Suite:         r.opts.Suite,
+		Case:          ev.Case,
 		Step:          ev.Step,
 		Action:        ev.Action,
 		Assertion:     ev.Assertion,
@@ -173,7 +181,11 @@ func (r *Recorder) Event(ev engine.Event) {
 		DurationMS:    ev.DurationMS,
 		Message:       red.String(ev.Message),
 		Output:        ev.Output,
+		Outcome:       ev.Outcome,
 		Artifacts:     []string{},
+	}
+	if ev.Procedure != "" {
+		line.Procedure = ev.Procedure
 	}
 	if ev.HasValue {
 		if data, err := marshal(red.Value(ev.Value)); err == nil {

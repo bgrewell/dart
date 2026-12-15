@@ -1,0 +1,35 @@
+# The example outcomes procedure as a suite with three cases, the last
+# deliberately expecting the wrong outcome: it must fail. The deployments
+# directory and the API come from the test.
+version: 1
+kind: suite
+
+id: testdata.outcomes
+title: Outcomes, including a case that expects the wrong one
+
+cases:
+  - id: within-limit
+    procedure: examples.outcomes
+    inputs:
+      name: campus
+      dir: "{{os.DEPLOY_DIR}}"
+    expect:
+      outcome: created
+
+  - id: over-limit
+    procedure: examples.outcomes
+    inputs:
+      name: branch
+      dir: "{{os.DEPLOY_DIR}}"
+      limit: 0
+    expect:
+      outcome: quota-exceeded
+
+  - id: wrong-expectation
+    procedure: examples.outcomes
+    inputs:
+      name: hq
+      dir: "{{os.DEPLOY_DIR}}"
+      limit: 0
+    expect:
+      outcome: created

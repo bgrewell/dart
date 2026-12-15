@@ -101,14 +101,7 @@ func TestCompileRefuses(t *testing.T) {
 		},
 		{
 			name: "later features",
-			src: head + `outcomes:
-  ok: { default: true, assert: [{ type: fake.check, pass: true }] }
-  bad: {}
-steps:
-  - id: a
-    title: A
-    action: { type: fake.ok }
-    decide: [ok, bad]
+			src: head + `steps:
   - id: s
     title: S
     script: { run: x.sh, idempotent: true, mutates: false, destructive: false }
@@ -117,11 +110,30 @@ steps:
     manual: { instructions: do it }
 `,
 			want: []string{
-				`p.yaml:6:3: error: outcome "ok": assertions on the default outcome are supported from Phase 1 PR 5`,
-				`p.yaml:7:3: error: outcome "bad": outcomes other than the default are supported from Phase 1 PR 5`,
-				`p.yaml:12:13: error: step "a": decide: is supported from Phase 1 PR 5`,
-				`p.yaml:15:13: error: step "s": script steps arrive in Phase 1 PR 6`,
-				`p.yaml:18:13: error: step "m": manual steps arrive in Phase 1 PR 7`,
+				`p.yaml:8:13: error: step "s": script steps arrive in Phase 1 PR 6`,
+				`p.yaml:11:13: error: step "m": manual steps arrive in Phase 1 PR 7`,
+			},
+		},
+		{
+			name: "outcome assertions must read the action they judge",
+			src: head + `outcomes:
+  ok: { default: true, assert: [{ type: fake.check, pass: true }] }
+  bad:
+    assert: [{ type: fake.check, pass: true }]
+    then:
+      - { id: t, title: T, action: { type: nope.act } }
+steps:
+  - id: a
+    title: A
+    action: { type: other.act }
+    decide: [bad]
+    assert: [{ type: fake.check, pass: true }]
+`,
+			want: []string{
+				`p.yaml:6:41: error: assertion fake.check of outcome "ok", checked after the last step "a", reads the result of a fake action, but step "a" runs other.act`,
+				`p.yaml:8:22: error: assertion fake.check of outcome "bad", decided by step "a", reads the result of a fake action, but step "a" runs other.act`,
+				`p.yaml:10:44: error: action type nope.act is not available in this build`,
+				`p.yaml:16:22: error: assertion fake.check reads the result of a fake action, but step "a" runs other.act`,
 			},
 		},
 	}
