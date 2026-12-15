@@ -25,6 +25,13 @@ func ReadIssues(file string, proc *Procedure, c ReadCatalog) Issues {
 	r := reporter{file: file, issues: &issues}
 	check := func(call *Call, s *Step, owner string) {
 		need := c.Requires(call.Type)
+		// An assertion that reads a view of the result, such as from:
+		// response, needs the action that has it
+		if from, ok := call.Params["from"].(string); ok {
+			if kind, known := OutputViews[from]; known {
+				need = kind
+			}
+		}
 		if need == "" {
 			return
 		}

@@ -241,6 +241,20 @@ environment. `dart test` does the same for the whole suite. Short or
 common values make poor secrets: `***` replaces every occurrence of
 them, wherever they appear.
 
+**Credentials in HTTP headers are masked.** Whatever a run records of
+an HTTP request or response, in `results.json`, the events, `junit.xml`
+and `api/`, shows the values of `Authorization`, `Proxy-Authorization`,
+`Cookie` and `Set-Cookie` headers as `***`, whether they came from a
+secret or not, with or without a [session](#sessions). `Authorization`
+and `Proxy-Authorization` become `***`; `Cookie` keeps each cookie's
+name, `sid=***; theme=***`; and `Set-Cookie` keeps the cookie's name and
+attributes, `sid=***; Path=/; HttpOnly`. The assertions judge the real
+values, in a session too, and what they show of them is masked: a
+failing `http.header`, or a `json.*` assertion reading `from: response`,
+shows `sid=***`. Other headers are recorded
+as they are, apart from secrets. A token or cookie that a server echoes
+in a response body is not masked, unless it is a secret.
+
 A secret placed in a URL is not URL-encoded for you: one containing `&`,
 `/` or `#` is split by the server, and the pieces cannot be redacted.
 Encode such a secret before it goes into a URL, or send it in a header.
@@ -279,14 +293,17 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── environment.json     with --env: the environment's nodes, their types and facts
 ├── definitions/
 │   └── examples/procedures/local-hello.yaml   the procedure, those it requires, their scripts, and the environment
+├── api/
+│   └── <step id>.json   each HTTP request a step sent, and its response
 ├── logs/
 │   └── <step id>.stderr.log   what a script step's script wrote on stderr
 └── files/
     └── <step id>/       files the step captured
 ```
 
-`files/` exists only when a step captured something, and `logs/` only
-when a script wrote on stderr.
+`files/` exists only when a step captured something, `logs/` only when a
+script wrote on stderr, and `api/` only when a step sent an HTTP
+request.
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -412,7 +429,7 @@ still fails the job.
   "sessions": [{ "name": "app", "kind": "http" }],   // the sessions the run opened; left out when none
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
-    "kind": "file",                   // record, definition, script, log or file
+    "kind": "file",                   // record, definition, script, log, api or file
     "source": "execute",              // dart for the record's own files
     "sha256": "…",
     "size": 1832,
@@ -424,6 +441,42 @@ still fails the job.
 ```
 
 Legacy suites (`dart -c`) keep writing version 1 manifests, unchanged.
+
+### `api/`
+
+Each `http.request` writes `api/<step id>.json`: the request as it was
+sent and the response it got. A step that sends more than one request
+writes `api/<step id>-2.json` and on for the others. Every file is
+listed in the manifest with `"kind": "api"`, its `sha256` and
+`"media_type": "application/json"`, and in the step's events'
+`artifacts`.
+
+```jsonc
+{
+  "step": "sign-in",
+  "session": "app",                     // when sent in a session
+  "request": {
+    "method": "POST",
+    "url": "http://127.0.0.1:8088/login?lang=en",   // as resolved: base_url and query applied
+    "headers": { "Authorization": ["***"], "Content-Type": ["application/x-www-form-urlencoded"] },
+    "body": { "text": "password=***&username=admin", "size": 48 }
+  },
+  "response": {                         // null when no response came; error says why
+    "status": 200,
+    "url": "http://127.0.0.1:8088/deployments",     // where followed redirects ended, when elsewhere
+    "headers": { "Content-Type": ["text/html; charset=utf-8"], "Set-Cookie": ["sid=***; Path=/"] },
+    "body": { "text": "<!DOCTYPE html>…", "size": 1926 }
+  },
+  "error": "…",                         // when the request failed
+  "duration_ms": 3
+}
+```
+
+Headers keep every value. A body is kept as text up to 1 MiB: a longer
+one is cut there, with `"truncated": true` and its full `size`, and a
+binary one is not kept, only `"binary": true` and its `size`. A body is
+`null` when there was none. Credentials in headers are masked and
+secrets redacted, as everywhere in the record (see [Secrets](#secrets)).
 
 ### Files from steps
 
@@ -1329,14 +1382,21 @@ Sends an HTTP request from the machine DART runs on.
 | `method` | `GET` (default), `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`. |
 | `headers` | A mapping of request headers. |
 | `body` | A string, sent as it is; or a mapping or list, sent as JSON with `Content-Type: application/json`. |
+| `form` | A mapping of form fields, URL-encoded and sent with `Content-Type: application/x-www-form-urlencoded`, as a browser submits a form. Give `body` or `form`, not both. |
+| `query` | A mapping of query parameters, URL-encoded and added to the URL's own query; one given here replaces one of the same name in the URL. |
+| `follow_redirects` | Follow redirects (default `true`). With `false`, the step observes the redirect response itself, such as a `303` and its `Location`. |
 | `timeout` | How long to wait for the response (default `30s`, or the session's). |
 | `insecure_tls` | Accept any TLS certificate (default `false`, or the session's). |
 
 It records the status, headers, body and duration, and the session it
-was sent in. In a session, it never records a cookie's value: the
-response headers leave out `Set-Cookie`, and `cookies_set` names the
-cookies the response set instead. Outside a session, the headers are
-recorded as they always were. If the body is JSON,
+was sent in, and writes the whole exchange to [`api/`](#api). Credential
+headers are masked in the record (see [Secrets](#secrets)). In a
+session, the recorded response headers leave out `Set-Cookie`, and
+`cookies_set` names the cookies the response set instead; an output's
+`from: response` does not see it either. Assertions still judge it, as
+the response had it: `http.header` with `name: Set-Cookie`, or a `json.*`
+assertion with `from: response`, can check the sign-in set its cookie,
+with `follow_redirects: false` to see the response that set it. If the body is JSON,
 it is the step's document. Any status is a response: a step that cares
 about the status asserts `http.status`. A request that cannot be sent,
 such as one that cannot connect, is an error.
@@ -1347,9 +1407,16 @@ such as one that cannot connect, is an error.
 |---|---|---|
 | `cli.<check>` | `value` | The legacy `evaluate` check of the same name passes: `exit_code`, `exit_code_not`, `contains`, `not_contains`, `match`, `regex`, `empty`, `line_count`, `gt`, `lt`, `ge`, `le`, `max_duration`, `json_path`, and the `stderr_*` forms. Only on a `cli.exec` step. |
 | `http.status` | `value`: a status or a list | The status is the value, or one of the list. Only on an `http.request` step. |
+| `http.header` | `name`, and one of `equals`, `contains`, `matches` (RE2) or `exists: true\|false` | The response header `name`, in any case, has the value, contains the text or matches the pattern; or exists, or not. A missing header fails all but `exists: false`. Only on an `http.request` step. |
+| `http.duration` | `max`: a duration | The request, from sending it to reading the whole response, took at most `max`. Only on an `http.request` step. |
 | `json.contains` | `path`, `value` | Some match of the JSONPath `path` in the document equals `value`. |
 | `json.not_contains` | `path`, `value` | No match of `path` equals `value`. |
 | `output.equals` | `path`, `value` | `path` matches exactly one value, and it equals `value`. |
+| `json.equals` | `path`, `value`, `from` | What `path` matches is deeply equal to `value` (below). |
+| `json.count` | `path`, and `equals`, or `min` and/or `max` (one at least, which `dart validate` checks); `from` | `path` matches that many values. |
+| `json.matches` | `path`, `pattern` (RE2), `from` | `path` matches at least one value, and every match is a string the pattern matches. The pattern matches anywhere unless anchored with `^` and `$`. |
+| `json.exists` | `path`, `value: true\|false` (default `true`), `from` | `path` matches at least one value, or, with `value: false`, none. A `null` is a match. |
+| `json.type` | `path`, `is`, `from` | `path` matches at least one value, and every match is of the JSON type `is`: `string`, `number`, `boolean`, `object`, `array` or `null`; `is: null` may be written unquoted. The parameter is `is`, as `type` names the assertion. |
 
 The `cli.*` checks behave exactly as in legacy suites. For example, in
 `cli.regex` a `$` does not match before the newline that ends stdout
@@ -1358,8 +1425,36 @@ unless the pattern turns on multi-line mode: use `(?m)^ready$`, not
 
 Numbers compare by value, so `2` equals `2.0`. The `json.*` and
 `output.equals` assertions fail when the response or stdout is not JSON.
+
+**`json.equals` and `json.contains`.** `json.contains` asks whether any
+one match equals the value, and compares loosely, by text: `"2"` equals
+`2`. `json.equals` compares the whole of what the path matches, deeply
+and by type: objects key by key, arrays in order, `"2"` not equal to `2`
+(numbers still compare by value). A singular path, one of names and
+indexes only such as `$.items[0].name`, compares the one value it
+matches; any other path, such as `$.items[*].name`, compares the list of
+all its matches, in document order:
+
+```yaml
+- { type: json.contains, path: "$.items[*].name", value: campus-1 }   # campus-1 is among them
+- { type: json.equals, path: "$.items[*].name", value: [campus-1, campus-2] }   # exactly these, in order
+- { type: json.equals, path: $.items[0], value: { id: 1, name: campus-1 } }    # this whole object
+```
+
+**`from: response`.** The newer `json.*` assertions (`json.equals`,
+`json.count`, `json.matches`, `json.exists` and `json.type`) take
+`from: response` to read an `http.request` step's whole response,
+`{"status": ..., "headers": {...}, "body": ...}`, as [outputs](#outputs)
+do, with credential headers masked; `dart validate` reports it on any
+other step. Each assertion is a pure function of the step's result, so
+it gives the same answer in a step's `assert:`, in an outcome, in a
+`then:` step and when a decision point weighs it again.
 Paths are [RFC 9535](https://www.rfc-editor.org/rfc/rfc9535) JSONPath,
 such as `$.items[*].name`.
+
+[`examples/procedures/http-assertions.yaml`](../examples/procedures/http-assertions.yaml)
+uses these assertions against the fixture app, in steps, in an outcome
+and in its `then:` step.
 
 ### Outputs
 
@@ -1416,8 +1511,7 @@ steps:
       session: app
       method: POST
       url: /login
-      headers: { Content-Type: application/x-www-form-urlencoded }
-      body: "username=admin&password={{secret.admin_password}}"
+      form: { username: admin, password: "{{secret.admin_password}}" }
     assert: [{ type: http.status, value: 200 }]
 
   - id: whoami
@@ -1454,7 +1548,7 @@ step runs; their values are applied when the session opens, and a
 `base_url` that resolves to a relative URL is an error then. They cannot
 use step outputs, as a session is declared before any step runs. A secret in a header is
 redacted like any other. A cookie's value is never written to the record
-(see [`http.request`](#httprequest)); a cookie the application echoes in a
+(see [Secrets](#secrets)); a cookie the application echoes in a
 response body is not redacted.
 
 **The default session.** Every procedure has a session called `http`

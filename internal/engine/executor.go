@@ -22,6 +22,7 @@ type Executor struct {
 	runID    string
 	logs     func(stepID string) LogSink
 	files    func(stepID string) FileSink
+	api      func(stepID string) APISink
 	started  func(*PlanStep)
 	finished func(*StepResult)
 	event    func(Event)
@@ -58,6 +59,11 @@ func WithLogs(f func(stepID string) LogSink) ExecutorOption {
 // WithFiles gives each step somewhere to store the files it produces.
 func WithFiles(f func(stepID string) FileSink) ExecutorOption {
 	return func(e *Executor) { e.files = f }
+}
+
+// WithAPI gives each step somewhere to store the HTTP exchanges it makes.
+func WithAPI(f func(stepID string) APISink) ExecutorOption {
+	return func(e *Executor) { e.api = f }
 }
 
 // OnStepStarted calls f as each step starts.
@@ -377,6 +383,9 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	}
 	if e.logs != nil {
 		step.Logs = e.logs(ps.Step.ID)
+	}
+	if e.api != nil {
+		step.API = e.api(ps.Step.ID)
 	}
 	actionStart := e.now()
 	obs, err := ps.Action.Run(ctx, step, params)

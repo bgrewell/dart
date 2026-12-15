@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ func httpRequest(transport http.RoundTripper) engine.Action {
 			{Name: "method", Type: engine.ParamString, Description: "GET (default), HEAD, POST, PUT, PATCH, DELETE or OPTIONS."},
 			{Name: "headers", Type: engine.ParamStringMap, Description: "Request headers."},
 			{Name: "body", Type: engine.ParamBody, Description: "A string, or a mapping or list sent as JSON."},
+			{Name: "form", Type: engine.ParamStringMap, Description: "Form fields, sent URL-encoded as application/x-www-form-urlencoded; instead of body."},
+			{Name: "query", Type: engine.ParamStringMap, Description: "Query parameters, URL-encoded and added to the URL's own; one given here replaces one of the same name there."},
+			{Name: "follow_redirects", Type: engine.ParamBool, Description: "Follow redirects (default true); false observes the redirect response itself."},
 			{Name: "timeout", Type: engine.ParamDuration, Description: "How long to wait for the response (default 30s)."},
 			{Name: "insecure_tls", Type: engine.ParamBool, Description: "Accept any TLS certificate (default false)."},
 		},
@@ -45,6 +49,7 @@ func httpRequest(transport http.RoundTripper) engine.Action {
 			}
 			return nil
 		},
+		Exclusive: [][]string{{"body", "form"}},
 		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
 			obs, err := doRequest(ctx, step, transport, p)
 			return captureOnHost(step, obs, err)
@@ -98,6 +103,45 @@ func cookieNames(resp *http.Response) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// exchange records a request and the response it got, if any, for the
+// run record's api/ evidence.
+func exchange(stepID, session string, req *http.Request, sent []byte, resp *http.Response, data []byte, ms int64, err error) *engine.APIExchange {
+	ex := &engine.APIExchange{Step: stepID, Session: session, DurationMS: ms,
+		Request: engine.APIRequest{Method: req.Method, URL: req.URL.String(), Headers: engine.APIHeaders(req.Header), Body: engine.NewAPIBody(sent)}}
+	if err != nil {
+		ex.Error = err.Error()
+	}
+	if resp != nil {
+		ex.Response = &engine.APIResponse{Status: resp.StatusCode, Headers: engine.APIHeaders(resp.Header), Body: engine.NewAPIBody(data)}
+		if resp.Request != nil && resp.Request.URL.String() != ex.Request.URL {
+			ex.Response.URL = resp.Request.URL.String()
+		}
+	}
+	return ex
+}
+
+// addQuery adds the query parameter's values to raw's query. Without
+// one, raw is returned as it is.
+func addQuery(raw string, p engine.Params) (string, error) {
+	if !p.Has("query") {
+		return raw, nil
+	}
+	query, err := p.StringMap("query")
+	if err != nil {
+		return "", err
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("url %q: %v", raw, err)
+	}
+	q := u.Query()
+	for k, v := range query {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }
 
 func validMethod(m string) bool {
@@ -160,17 +204,43 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	if err != nil {
 		return nil, err
 	}
+	if url, err = addQuery(url, p); err != nil {
+		return nil, err
+	}
+	follow, err := p.Bool("follow_redirects", true)
+	if err != nil {
+		return nil, err
+	}
 	var body io.Reader
-	isJSON := false
+	// sent is the body as sent, for the exchange's evidence
+	var sent []byte
+	isJSON, isForm := false, false
+	if p.Has("form") {
+		if p.Has("body") {
+			return nil, errors.New("give body or form, not both")
+		}
+		form, err := p.StringMap("form")
+		if err != nil {
+			return nil, err
+		}
+		values := neturl.Values{}
+		for k, v := range form {
+			values.Set(k, v)
+		}
+		sent = []byte(values.Encode())
+		body, isForm = bytes.NewReader(sent), true
+	}
 	if raw, ok := p["body"]; ok && raw != nil {
 		switch b := raw.(type) {
 		case string:
+			sent = []byte(b)
 			body = strings.NewReader(b)
 		default:
 			data, err := json.Marshal(b)
 			if err != nil {
 				return nil, fmt.Errorf("encoding the body as JSON: %w", err)
 			}
+			sent = data
 			body, isJSON = bytes.NewReader(data), true
 		}
 	}
@@ -180,8 +250,11 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	if err != nil {
 		return nil, err
 	}
-	if isJSON {
+	switch {
+	case isJSON:
 		req.Header.Set("Content-Type", "application/json")
+	case isForm:
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -195,19 +268,30 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	case transport == nil:
 		client.Transport = newTransport(insecure)
 	}
+	if !follow {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 
 	obs := &engine.Observation{Kind: "http", HTTP: &engine.HTTPRecord{Method: method, URL: url, Session: name}}
 	start := time.Now()
 	resp, err := client.Do(req)
-	if err != nil {
-		obs.HTTP.DurationMS = time.Since(start).Milliseconds()
-		return obs, err
+	var data []byte
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }() // nothing to do about a failed close of a read body
+		data, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		if err != nil {
+			err = fmt.Errorf("reading the response: %w", err)
+		}
 	}
-	defer func() { _ = resp.Body.Close() }() // nothing to do about a failed close of a read body
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	obs.HTTP.DurationMS = time.Since(start).Milliseconds()
+	if step.API != nil {
+		ex := exchange(step.StepID, name, req, sent, resp, data, obs.HTTP.DurationMS, err)
+		if _, apiErr := step.API.AddAPIExchange(ex); apiErr != nil {
+			err = errors.Join(err, fmt.Errorf("recording the exchange: %w", apiErr))
+		}
+	}
 	if err != nil {
-		return obs, fmt.Errorf("reading the response: %w", err)
+		return obs, err
 	}
 	obs.HTTP.Status = resp.StatusCode
 	obs.HTTP.Body = string(data)
@@ -219,7 +303,9 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	sort.Strings(keys)
 	for _, k := range keys {
 		if sess != nil && k == "Set-Cookie" {
-			// A session keeps its cookies; the record names them only
+			// A session keeps its cookies: assertions judge Set-Cookie as
+			// it was, and the record names the cookies only
+			obs.HTTP.Unrecorded = map[string]string{k: resp.Header.Get(k)}
 			continue
 		}
 		obs.HTTP.Headers[k] = resp.Header.Get(k)

@@ -29,6 +29,7 @@ const (
 	DefinitionsDir = "definitions"
 	FilesDir       = "files"
 	LogsDir        = "logs"
+	APIDir         = "api"
 )
 
 // ErrNotEmpty is returned by New for a run directory that already holds
@@ -80,12 +81,14 @@ type Recorder struct {
 	dir  string
 	opts Options
 
-	mu          sync.Mutex
-	events      *os.File
-	seq         int
-	eventErr    error
-	files       map[string]fileInfo
-	stepFiles   map[string][]string
+	mu        sync.Mutex
+	events    *os.File
+	seq       int
+	eventErr  error
+	files     map[string]fileInfo
+	stepFiles map[string][]string
+	// apiCount counts each step's API exchanges, which name their files
+	apiCount    map[string]int
 	definitions []Definition
 	finished    bool
 }
@@ -122,6 +125,7 @@ func New(dir string, opts Options) (*Recorder, error) {
 		events:    events,
 		files:     map[string]fileInfo{EventsFile: {kind: KindRecord, source: SourceDART, mediaType: "application/x-ndjson"}},
 		stepFiles: map[string][]string{},
+		apiCount:  map[string]int{},
 	}, nil
 }
 
@@ -228,6 +232,48 @@ func (r *Recorder) StepFiles(step string) engine.FileSink {
 // StepLogs returns where step stores its logs: logs/<step id>.<name>.log.
 func (r *Recorder) StepLogs(step string) engine.LogSink {
 	return &logSink{r: r, step: step}
+}
+
+// StepAPI returns where step stores its HTTP exchanges:
+// api/<step id>.json, then api/<step id>-2.json and on for each further
+// exchange of the step.
+func (r *Recorder) StepAPI(step string) engine.APISink {
+	return &apiSink{r: r, step: step}
+}
+
+type apiSink struct {
+	r    *Recorder
+	step string
+}
+
+// AddAPIExchange stores an exchange as JSON, its secrets redacted, and
+// lists it among the step's artifacts. Its headers come masked.
+func (s *apiSink) AddAPIExchange(ex *engine.APIExchange) (string, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(ex); err != nil {
+		return "", err
+	}
+	data := b.Bytes()
+	s.r.mu.Lock()
+	s.r.apiCount[s.step]++
+	n := s.r.apiCount[s.step]
+	s.r.mu.Unlock()
+	name := s.step
+	if n > 1 {
+		name = fmt.Sprintf("%s-%d", s.step, n)
+	}
+	recPath := APIDir + "/" + name + ".json"
+	data = []byte(s.r.opts.Redactor.String(string(data)))
+	if err := s.r.writeRecordFile(recPath, data, fileInfo{kind: KindAPI, source: SourceDART, step: s.step, sensitivity: SensitivityRedacted, mediaType: "application/json"}); err != nil {
+		return "", fmt.Errorf("storing %s: %w", recPath, err)
+	}
+	s.r.mu.Lock()
+	s.r.stepFiles[s.step] = append(s.r.stepFiles[s.step], recPath)
+	s.r.mu.Unlock()
+	return recPath, nil
 }
 
 type logSink struct {

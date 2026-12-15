@@ -70,6 +70,9 @@ type StepContext struct {
 	// Logs stores the step's logs, such as a script's stderr. It is nil
 	// when the run keeps no record.
 	Logs LogSink
+	// API stores the HTTP exchanges the step makes. It is nil when the
+	// run keeps no record.
+	API APISink
 	// Session returns the run's session called name, opening it on
 	// first use. It is nil when the run has no sessions.
 	Session func(ctx context.Context, name string) (Session, error)
@@ -103,6 +106,9 @@ type Action struct {
 	Run     ActionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// Exclusive lists groups of parameters of which at most one may be
+	// given, whether as a literal or a reference; optional.
+	Exclusive [][]string
 	// Preflight checks parameters, as resolved before the run, against
 	// the run's setting, such as the nodes it has; optional. A parameter
 	// that cannot be resolved yet, as it waits for a step's outputs, is
@@ -131,6 +137,12 @@ type Assertion struct {
 	Eval     AssertionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// OneOf lists groups of parameters of which exactly one must be
+	// given, whether as a literal or a reference; optional.
+	OneOf [][]string
+	// AnyOf lists groups of parameters of which at least one must be
+	// given, whether as a literal or a reference; optional.
+	AnyOf [][]string
 	// Live is set on an assertion that reads the system rather than the
 	// step's observation, such as one that looks at a browser page, so
 	// evaluating it again can give another answer. A decision point with a
@@ -229,7 +241,9 @@ func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 	if !ok || a.Internal {
 		return nil, false
 	}
-	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+	return func(p map[string]any) []Problem {
+		return append(checkExclusive(a.Exclusive, p), checkParams(a.Params, a.Check, p)...)
+	}, true
 }
 
 // Requires implements procedure.ReadCatalog: the kind of result an
@@ -266,7 +280,61 @@ func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
 	if !ok {
 		return nil, false
 	}
-	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+	return func(p map[string]any) []Problem {
+		return append(append(checkOneOf(a.OneOf, p), checkAnyOf(a.AnyOf, p)...), checkParams(a.Params, a.Check, p)...)
+	}, true
+}
+
+// checkExclusive checks that at most one parameter of each group is
+// given.
+func checkExclusive(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		var given []string
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				given = append(given, name)
+			}
+		}
+		if len(given) > 1 {
+			problems = append(problems, Problem{Param: given[1], Message: "give " + strings.Join(g, " or ") + ", not more than one"})
+		}
+	}
+	return problems
+}
+
+// checkOneOf checks that exactly one parameter of each group is given.
+func checkOneOf(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		n := 0
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				n++
+			}
+		}
+		if n != 1 {
+			problems = append(problems, Problem{Message: "give exactly one of " + strings.Join(g, ", ")})
+		}
+	}
+	return problems
+}
+
+// checkAnyOf checks that at least one parameter of each group is given.
+func checkAnyOf(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		given := false
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				given = true
+			}
+		}
+		if !given {
+			problems = append(problems, Problem{Message: "give at least one of " + strings.Join(g, ", ")})
+		}
+	}
+	return problems
 }
 
 // checkParams checks parameters against their specs: unknown and missing

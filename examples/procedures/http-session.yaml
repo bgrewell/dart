@@ -11,9 +11,6 @@
 #   FIXTURE_ADMIN_PASSWORD=$pw bin/fixture-app --listen 127.0.0.1:8088 --data /tmp/fixture-data.json &
 #   DART_SECRET_FIXTURE_ADMIN_PASSWORD=$pw dart run examples/procedures/http-session.yaml \
 #     --env-value app_url=http://127.0.0.1:8088
-#
-# The password is sent as a form field as written, so it must be URL-safe,
-# as a hex one is.
 version: 1
 kind: procedure
 
@@ -44,9 +41,9 @@ steps:
       session: app
       method: POST
       url: /login
-      headers:
-        Content-Type: application/x-www-form-urlencoded
-      body: "username={{input.username}}&password={{secret.fixture_admin_password}}"
+      form:
+        username: "{{input.username}}"
+        password: "{{secret.fixture_admin_password}}"
     assert:
       # The sign-in redirects to the deployments page, which the session
       # follows with its new cookie
