@@ -64,8 +64,11 @@ outcomes at once, or the run was interrupted. Suites run with dart test.
 // runEnv is what dart run takes from the process, so tests can supply it.
 type runEnv struct {
 	lookupEnv func(string) (string, bool)
-	nodes     map[string]ifaces.Node
-	isTTY     bool
+	// environ lists the process environment, as os.Environ does; every
+	// DART_SECRET_* variable in it is redacted
+	environ func() []string
+	nodes   map[string]ifaces.Node
+	isTTY   bool
 	// stdin is where a person answers manual steps; stdinTTY says it is a
 	// terminal. A run asks only when stdin and stdout are terminals.
 	stdin    io.Reader
@@ -82,6 +85,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	return runProcedure(ctx, args, stdout, stderr, runEnv{
 		lookupEnv: os.LookupEnv,
+		environ:   os.Environ,
 		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
 		isTTY:     isTerminal(stdout),
 		stdin:     os.Stdin,
@@ -223,6 +227,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	}
 
 	secrets, secretsErr := loadSecrets(f.secrets, env.lookupEnv)
+	secrets.RedactAll(redactor, env.environment())
 	prep := prepareRun(runRequest{
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
@@ -295,6 +300,15 @@ func expectedOutcome(plan *engine.Plan, flagValue string) (string, error) {
 		return "", fmt.Errorf("--expect-outcome %s: procedure %s has no such outcome (it has %s)", flagValue, plan.Procedure.ID, strings.Join(names, ", "))
 	}
 	return flagValue, nil
+}
+
+// environment lists the process environment; nothing when environ is
+// not set.
+func (e runEnv) environment() []string {
+	if e.environ == nil {
+		return nil
+	}
+	return e.environ()
 }
 
 // loadSecrets reads the secrets file, if one is given. A file that

@@ -134,6 +134,26 @@ func SecretEnvName(name string) string {
 	return "DART_SECRET_" + strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToUpper(name))
 }
 
+// secretEnvPrefix starts the name of every variable that holds a secret.
+const secretEnvPrefix = "DART_SECRET_"
+
+// RedactAll registers every secret a run could read with r: each value of
+// the secrets file, and each DART_SECRET_* variable in environ (as
+// os.Environ gives it), whether or not the run references it. A secret
+// can reach output without a reference: typed in as an operator's name,
+// in evidence, or printed by a script that read it from its environment.
+func (s *Secrets) RedactAll(r *Redactor, environ []string) {
+	for _, v := range s.File {
+		r.Add(v)
+	}
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && strings.HasPrefix(name, secretEnvPrefix) {
+			r.Add(value)
+		}
+	}
+}
+
 // Get returns the secret called name.
 func (s *Secrets) Get(name string) (string, error) {
 	if v, ok := s.File[name]; ok {

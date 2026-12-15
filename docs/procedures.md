@@ -219,6 +219,15 @@ and the recorded output of commands and responses. Their percent-encoded
 and JSON-escaped forms are replaced too, as URLs and JSON bodies carry
 them in those forms.
 
+Every secret a run could read is redacted, whether or not the procedure
+references it: each value in the `--secrets` file, and each
+`DART_SECRET_*` variable in DART's environment. A secret can reach output
+without a reference, typed in as an `--operator` name, in a manual step's
+evidence, or printed by a command or script that read it from its
+environment. `dart test` does the same for the whole suite. Short or
+common values make poor secrets: `***` replaces every occurrence of
+them, wherever they appear.
+
 A secret placed in a URL is not URL-encoded for you: one containing `&`,
 `/` or `#` is split by the server, and the pieces cannot be redacted.
 Encode such a secret before it goes into a URL, or send it in a header.

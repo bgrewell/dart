@@ -62,6 +62,7 @@ func runTest(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	return runSuite(ctx, args, stdout, stderr, runEnv{
 		lookupEnv: os.LookupEnv,
+		environ:   os.Environ,
 		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
 		isTTY:     isTerminal(stdout),
 	})
@@ -250,6 +251,7 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 	// Suite-level pre-flight: the secrets file and every reference in the
 	// cases' inputs
 	secrets, secretsErr := loadSecrets(f.secrets, env.lookupEnv)
+	secrets.RedactAll(redactor, env.environment())
 	st.secrets = secrets
 	st.resolver = &engine.Resolver{Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
 	inputs, inputsErr := resolveCaseInputs(st.resolver, cases)
