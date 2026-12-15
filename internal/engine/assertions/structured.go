@@ -416,7 +416,7 @@ func jsonType() engine.Assertion {
 			if !contains(jsonTypes, want) {
 				return engine.Verdict{Err: fmt.Errorf("type %q is not one of %s", want, strings.Join(jsonTypes, ", "))}
 			}
-			v.Expected = fmt.Sprintf("every match of %s a %s", query, want)
+			v.Expected = fmt.Sprintf("every match of %s %s", query, withArticle(want))
 			types := make([]string, 0, len(matches))
 			v.Passed = len(matches) > 0
 			for _, m := range matches {
@@ -430,13 +430,21 @@ func jsonType() engine.Assertion {
 			case 0:
 				v.Actual = "no matches"
 			case 1:
-				v.Actual = "a " + types[0]
+				v.Actual = withArticle(types[0])
 			default:
 				v.Actual = fmt.Sprintf("%d matches: %s", len(types), strings.Join(uniq(types), ", "))
 			}
 			return v
 		},
 	}
+}
+
+// withArticle puts a or an before a type's name: an array, a string.
+func withArticle(t string) string {
+	if t != "" && strings.ContainsRune("aeiou", rune(t[0])) {
+		return "an " + t
+	}
+	return "a " + t
 }
 
 // typeOf names the JSON type of a decoded value.
