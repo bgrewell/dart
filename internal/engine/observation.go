@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/bgrewell/dart/internal/procedure"
 )
@@ -89,21 +90,34 @@ type HTTPRecord struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers,omitempty"`
 	// CookiesSet names the cookies a response in a session set, which
-	// the session keeps. Their values are never recorded, and a session's
-	// response headers leave Set-Cookie out.
+	// the session keeps. Their values are never recorded: assertions
+	// judge a session's Set-Cookie as it was, but its record, and an
+	// output's view of the response, leave it out.
 	CookiesSet []string `json:"cookies_set,omitempty"`
-	Body       string   `json:"body"`
-	DurationMS int64    `json:"duration_ms"`
+	// Unrecorded are headers assertions judge but the record never
+	// holds: a session's Set-Cookie.
+	Unrecorded map[string]string `json:"-"`
+	Body       string            `json:"body"`
+	DurationMS int64             `json:"duration_ms"`
 }
 
-// View returns the document an output or assertion with from: reads:
-// the action's JSON document when from is empty, or the named view of
-// its result, such as procedure.OutputFromResponse.
-func (o *Observation) View(from string) (any, bool) { return o.view(from) }
+// View returns the document an output with from: reads: the action's
+// JSON document when from is empty, or the named view of its result,
+// such as procedure.OutputFromResponse, whose credentials are masked.
+func (o *Observation) View(from string) (any, bool) { return o.viewOf(from, false) }
+
+// JudgedView returns the document an assertion with from: judges: as
+// View, but with the response's headers as they were, credentials and a
+// session's Set-Cookie included. What the assertion shows of them in
+// its verdict is masked with MaskText.
+func (o *Observation) JudgedView(from string) (any, bool) { return o.viewOf(from, true) }
 
 // view returns the document an output with from: reads: the action's
-// JSON document when from is empty, or the named view of its result.
-func (o *Observation) view(from string) (any, bool) {
+// JSON document when from is empty, or the named view of its result,
+// whose credentials are masked, as what an output reads is recorded.
+func (o *Observation) view(from string) (any, bool) { return o.viewOf(from, false) }
+
+func (o *Observation) viewOf(from string, real bool) (any, bool) {
 	if o == nil {
 		return nil, false
 	}
@@ -114,9 +128,50 @@ func (o *Observation) view(from string) (any, bool) {
 		if o.HTTP == nil {
 			return nil, false
 		}
-		return o.HTTP.responseView(o.Document, o.HasDocument), true
+		return o.HTTP.responseView(o.Document, o.HasDocument, real), true
 	}
 	return nil, false
+}
+
+// JudgedHeaders returns the response's headers as assertions judge them:
+// Headers, and those the record leaves out.
+func (h *HTTPRecord) JudgedHeaders() map[string]string {
+	if len(h.Unrecorded) == 0 {
+		return h.Headers
+	}
+	out := make(map[string]string, len(h.Headers)+len(h.Unrecorded))
+	for k, v := range h.Headers {
+		out[k] = v
+	}
+	for k, v := range h.Unrecorded {
+		out[k] = v
+	}
+	return out
+}
+
+// MaskText masks, in s, the values of the response's headers that carry
+// credentials, whole and cookie by cookie, as the record masks them: for
+// a verdict that shows what it judged.
+func (h *HTTPRecord) MaskText(s string) string {
+	if h == nil {
+		return s
+	}
+	for k, v := range h.JudgedHeaders() {
+		masked := MaskHeader(k, v)
+		if masked == v {
+			continue
+		}
+		s = strings.ReplaceAll(s, v, masked)
+		for _, pair := range strings.Split(v, ";") {
+			if _, val, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && len(val) >= 4 {
+				s = strings.ReplaceAll(s, val, Masked)
+			}
+			if strings.EqualFold(k, "Set-Cookie") {
+				break // the rest are attributes
+			}
+		}
+	}
+	return s
 }
 
 // responseView is an HTTP response as one document: its status, its
@@ -124,10 +179,16 @@ func (o *Observation) view(from string) (any, bool) {
 // as text otherwise. Numbers are float64, as in a decoded JSON body.
 // Headers that carry credentials are masked as in the record, as what an
 // output or assertion reads from the view is recorded.
-func (h *HTTPRecord) responseView(doc any, hasDoc bool) any {
+func (h *HTTPRecord) responseView(doc any, hasDoc, real bool) any {
 	headers := make(map[string]any, len(h.Headers))
-	for k, v := range h.Headers {
-		headers[k] = MaskHeader(k, v)
+	if real {
+		for k, v := range h.JudgedHeaders() {
+			headers[k] = v
+		}
+	} else {
+		for k, v := range h.Headers {
+			headers[k] = MaskHeader(k, v)
+		}
 	}
 	body := any(h.Body)
 	if hasDoc {
@@ -167,6 +228,7 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 	}
 	if o.HTTP != nil {
 		h := *o.HTTP
+		h.Unrecorded = nil
 		h.URL, h.Body = r.String(h.URL), r.String(h.Body)
 		if h.Headers != nil {
 			// Credentials in headers are masked, then secrets redacted

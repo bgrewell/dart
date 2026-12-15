@@ -22,7 +22,25 @@ import (
 
 // structuredAssertions returns the assertions this file defines.
 func structuredAssertions() []engine.Assertion {
-	return []engine.Assertion{httpHeader(), httpDuration(), jsonEquals(), jsonCount(), jsonMatches(), jsonExists(), jsonType()}
+	out := []engine.Assertion{httpHeader(), httpDuration(), jsonEquals(), jsonCount(), jsonMatches(), jsonExists(), jsonType()}
+	for i := range out {
+		out[i].Eval = masked(out[i].Eval)
+	}
+	return out
+}
+
+// masked judges with eval, then masks in the verdict the credentials of
+// an http.request's response, which an assertion judges as they were
+// but which a run never records: a session's Set-Cookie shows as
+// sid=***.
+func masked(eval engine.AssertionFunc) engine.AssertionFunc {
+	return func(obs *engine.Observation, p engine.Params) engine.Verdict {
+		v := eval(obs, p)
+		if obs != nil && obs.HTTP != nil {
+			v.Expected, v.Actual, v.Message = obs.HTTP.MaskText(v.Expected), obs.HTTP.MaskText(v.Actual), obs.HTTP.MaskText(v.Message)
+		}
+		return v
+	}
 }
 
 // fromParam is the parameter that reads a view of the result rather
@@ -71,7 +89,7 @@ func selectFrom(name string, obs *engine.Observation, p engine.Params) (*jsonpat
 	if from != "" && from != procedure.OutputFromResponse {
 		return nil, nil, engine.Verdict{Err: fmt.Errorf("from %q must be %s", from, procedure.OutputFromResponse)}, false
 	}
-	doc, ok := obs.View(from)
+	doc, ok := obs.JudgedView(from)
 	if !ok {
 		if from != "" {
 			return nil, nil, engine.Verdict{Err: fmt.Errorf("%s with from: %s reads the response of an http.request step", name, from)}, false
@@ -125,7 +143,7 @@ func httpHeader() engine.Assertion {
 				return engine.Verdict{Err: fmt.Errorf("http.header: %s", probs[0].Message)}
 			}
 			key, value, found := "", "", false
-			for k, v := range obs.HTTP.Headers {
+			for k, v := range obs.HTTP.JudgedHeaders() {
 				if strings.EqualFold(k, name) {
 					key, value, found = k, v, true
 					break

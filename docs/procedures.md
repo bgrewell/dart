@@ -249,7 +249,9 @@ secret or not, with or without a [session](#sessions). `Authorization`
 and `Proxy-Authorization` become `***`; `Cookie` keeps each cookie's
 name, `sid=***; theme=***`; and `Set-Cookie` keeps the cookie's name and
 attributes, `sid=***; Path=/; HttpOnly`. The assertions judge the real
-values, and `http.header` shows them masked. Other headers are recorded
+values, in a session too, and what they show of them is masked: a
+failing `http.header`, or a `json.*` assertion reading `from: response`,
+shows `sid=***`. Other headers are recorded
 as they are, apart from secrets. A token or cookie that a server echoes
 in a response body is not masked, unless it is a secret.
 
@@ -1389,8 +1391,12 @@ Sends an HTTP request from the machine DART runs on.
 It records the status, headers, body and duration, and the session it
 was sent in, and writes the whole exchange to [`api/`](#api). Credential
 headers are masked in the record (see [Secrets](#secrets)). In a
-session, the response headers leave out `Set-Cookie`, and `cookies_set`
-names the cookies the response set instead. If the body is JSON,
+session, the recorded response headers leave out `Set-Cookie`, and
+`cookies_set` names the cookies the response set instead; an output's
+`from: response` does not see it either. Assertions still judge it, as
+the response had it: `http.header` with `name: Set-Cookie`, or a `json.*`
+assertion with `from: response`, can check the sign-in set its cookie,
+with `follow_redirects: false` to see the response that set it. If the body is JSON,
 it is the step's document. Any status is a response: a step that cares
 about the status asserts `http.status`. A request that cannot be sent,
 such as one that cannot connect, is an error.

@@ -303,7 +303,9 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	sort.Strings(keys)
 	for _, k := range keys {
 		if sess != nil && k == "Set-Cookie" {
-			// A session keeps its cookies; the record names them only
+			// A session keeps its cookies: assertions judge Set-Cookie as
+			// it was, and the record names the cookies only
+			obs.HTTP.Unrecorded = map[string]string{k: resp.Header.Get(k)}
 			continue
 		}
 		obs.HTTP.Headers[k] = resp.Header.Get(k)
