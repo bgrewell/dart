@@ -304,8 +304,8 @@ has `schema_version` (1), `run_id`, `seq`, `time`, `type`, `procedure`
 and `artifacts` (the files the step stored so far, on `action.completed`
 and `step.finished`), and, where they apply, `step`, `action`,
 `assertion`, `index`, `implicit`, `status`, `duration_ms`, `message`,
-`outcome` (on an outcome's assertions and `then:` steps) and `attempt`
-(on `script.attempt`).
+`outcome` (on an outcome's assertions and `then:` steps), `attempt`
+(on `script.attempt`) and `session` (on the session events).
 
 | Type | When |
 |---|---|
@@ -326,6 +326,8 @@ and `step.finished`), and, where they apply, `step`, `action`,
 | `decision.unclassified` | Nothing passed: `message` lists each set's passing and failing assertions. |
 | `decision.ambiguous` | More than one set passed in the same round. |
 | `step.finished` | A step ended, or was skipped. |
+| `session.opened` | A step used a [session](#sessions) for the first time, which opened it: `session` names it, `step` is the step, and `value` is `{"kind": "http"}`. |
+| `session.closed` | A session was closed, after the last step and before the environment's cleanup, however the run ended: `status` is `closed`, or `error` with why in `message`. |
 | `environment.cleanup.started` | The environment's cleanup starts, after the last step. |
 | `environment.cleanup.finished` | Its cleanup ended, as `environment.setup.finished`; what `--cleanup` kept has status `kept`. |
 | `run.finished` | The run ended: `status` is the run's status. |
@@ -337,7 +339,11 @@ and `step.finished`), and, where they apply, `step`, `action`,
 ### `results.json`
 
 The run's result, exactly as `dart run --format json` prints it (see
-[A worked example](#a-worked-example)), including `run_dir`.
+[A worked example](#a-worked-example)), including `run_dir`. A run that
+opened [sessions](#sessions) lists them in `sessions`, in the order they
+opened, each with its `name`, `kind`, the `step` that opened it and, if
+it failed to close, `error`. A run that opened none has no `sessions`
+key.
 
 ### `junit.xml`
 
@@ -403,6 +409,7 @@ still fails the job.
     "cleanup_mode": "created"
   },
   "secrets": [],                      // the names of the secrets used, never their values
+  "sessions": [{ "name": "app", "kind": "http" }],   // the sessions the run opened; left out when none
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
     "kind": "file",                   // record, definition, script, log or file
@@ -886,6 +893,7 @@ steps:
 | `requires` | no | Prerequisites. An entry that names another loaded procedure is a dependency, and cycles are errors. Any other entry is a warning, and is not checked. |
 | `covers` | no | Capabilities the procedure exercises, as free text. |
 | `defaults.decide_timeout` | no | How long a decision point waits, unless the step sets its own (default `30s`). |
+| `sessions` | no | Named sessions that steps share (see [Sessions](#sessions)). |
 | `outcomes` | no | Named results (below). Without it, the procedure has one outcome, `success`. |
 | `steps` | yes | At least one step. |
 
@@ -914,7 +922,7 @@ Every step has an `id` and a `title`, and exactly one of `action`,
 | `script` | A program run under the JSON contract (below). |
 | `assert` | A list of assertions, each `{type: <dotted.name>, ...}`. |
 | `decide` | The outcomes that can occur at this step (below). |
-| `outputs` | Names mapped to JSONPath expressions starting with `$`. |
+| `outputs` | Names mapped to JSONPath expressions starting with `$`, or to `{path: ..., from: response}` (see [Outputs](#outputs)). |
 | `capture` | `screenshot: <name>` and `files: [...]`. |
 | `documentation` | `include: false` leaves the step out of generated guides. |
 
@@ -1316,14 +1324,19 @@ Sends an HTTP request from the machine DART runs on.
 
 | Parameter | Meaning |
 |---|---|
-| `url` | Required. The URL. |
+| `url` | Required. The URL. In a [session](#sessions) with a `base_url`, it can be relative to it. |
+| `session` | The [session](#sessions) to send the request in, which keeps cookies from one step to the next. Without one, the request has a client of its own, with no cookies, as it always has. |
 | `method` | `GET` (default), `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`. |
 | `headers` | A mapping of request headers. |
 | `body` | A string, sent as it is; or a mapping or list, sent as JSON with `Content-Type: application/json`. |
-| `timeout` | How long to wait for the response (default `30s`). |
-| `insecure_tls` | Accept any TLS certificate (default `false`). |
+| `timeout` | How long to wait for the response (default `30s`, or the session's). |
+| `insecure_tls` | Accept any TLS certificate (default `false`, or the session's). |
 
-It records the status, headers, body and duration. If the body is JSON,
+It records the status, headers, body and duration, and the session it
+was sent in. In a session, it never records a cookie's value: the
+response headers leave out `Set-Cookie`, and `cookies_set` names the
+cookies the response set instead. Outside a session, the headers are
+recorded as they always were. If the body is JSON,
 it is the step's document. Any status is a response: a step that cares
 about the status asserts `http.status`. A request that cannot be sent,
 such as one that cannot connect, is an error.
@@ -1359,6 +1372,113 @@ Each output is a JSONPath into the step's document and must match exactly
 one value. No document, no match, or more than one match is an error that
 names the output. Later steps use it as
 `{{steps.<step id>.outputs.<name>}}`.
+
+An `http.request` step's document is its response body. To read the
+status or a header too, give the output as `{path: ..., from: response}`:
+the path then reads the whole response as one document,
+`{"status": 200, "headers": {...}, "body": ...}`. Headers are keyed by
+their canonical names, such as `Content-Type` and `Location`, with the
+first value of each; `body` is the decoded JSON body, or the body as text
+when it is not JSON. Paths without `from:` read the body, as they always
+have.
+
+```yaml
+outputs:
+  id: $.id                                     # the JSON body
+  status: { path: $.status, from: response }
+  location: { path: "$.headers['Location']", from: response }
+```
+
+`from: response` is only for an `http.request` step; `dart validate`
+reports it on any other.
+
+## Sessions
+
+A session is something that steps share for the length of a run. This
+build has one type, `http`: an HTTP client whose cookie jar lasts from one
+step to the next, so a step can sign in and the steps after it call the
+application as the signed-in user. A procedure declares its sessions by
+name, and an `http.request` step names the one it runs in with
+`session:`.
+
+```yaml
+sessions:
+  app:
+    type: http
+    base_url: "{{env.app_url}}"
+    headers: { X-Team: qa }
+
+steps:
+  - id: sign-in
+    title: Sign in through the login form
+    action:
+      type: http.request
+      session: app
+      method: POST
+      url: /login
+      headers: { Content-Type: application/x-www-form-urlencoded }
+      body: "username=admin&password={{secret.admin_password}}"
+    assert: [{ type: http.status, value: 200 }]
+
+  - id: whoami
+    title: Ask the API who is signed in
+    action: { type: http.request, session: app, url: /api/whoami }
+    assert: [{ type: json.contains, path: $.user, value: admin }]
+```
+
+[`examples/procedures/http-session.yaml`](../examples/procedures/http-session.yaml)
+runs this against the fixture app.
+
+An `http` session takes:
+
+| Parameter | Meaning |
+|---|---|
+| `type` | Required: `http`. |
+| `base_url` | An absolute `http` or `https` URL that a step's relative `url` resolves against. |
+| `headers` | Headers every request in the session sends. A step's own headers override them, whatever their case. |
+| `cookies` | Keep the cookies responses set, and send them back (default `true`). |
+| `insecure_tls` | Accept any TLS certificate (default `false`). A step's own `insecure_tls` overrides it. |
+| `timeout` | How long each request waits for its response (default `30s`). A step's own `timeout` overrides it. |
+
+Relative URLs resolve as a browser resolves a link (RFC 3986): with
+`base_url: http://h/api/`, `url: items` goes to `http://h/api/items` and
+`url: /items` to `http://h/items`. Without the trailing `/`, `items`
+replaces the last segment, `api`. An absolute `url` ignores the base. A
+relative `url` in a session without a `base_url` is an error when the step
+runs. A step with no `session:` is unchanged: its `url` is used as it is.
+
+The session's parameters can use `input`, `env`, `secret` and `os`
+references, resolved when it opens; they cannot use step outputs, as a
+session is declared before any step runs. A secret in a header is
+redacted like any other. A cookie's value is never written to the record
+(see [`http.request`](#httprequest)); a cookie the application echoes in a
+response body is not redacted.
+
+**The default session.** Every procedure has a session called `http`
+without declaring it: an `http` session with the defaults above, no
+`base_url` and cookies on. Declare `http` to configure it; it must then
+be of type `http`.
+
+**Lifetime.** A run opens a session the first time a step uses it, so a
+session no step reaches is never opened, and closes every session it
+opened after its last step, before the environment is cleaned up, however
+the run ends: passed, failed, on an error, at an outcome or on Ctrl-C.
+The record says which sessions were used: the
+[`session.opened` and `session.closed`](#eventsjsonl) events, and
+`sessions` in [`results.json`](#resultsjson) and
+[`manifest.json`](#manifestjson). A session that fails to open fails the
+step that needed it.
+
+**Scope.** `dart run` gives the run one set of sessions, shared by its
+main steps and an outcome's `then:` steps. `dart test` gives each case a
+set of its own, so a case never inherits another's cookies, and cases
+stay independent, whatever order they run in.
+
+`dart validate` checks that every `session:` names a declared session or
+`http`, that it is the type the action needs, that the type exists, and
+its parameters. A `session:` cannot be a reference. A declared session no
+step uses is a warning. The `browser` type arrives in a later Phase 2 PR,
+with the browser actions; until then it is an error.
 
 ## Suites
 
