@@ -41,7 +41,9 @@ func schemaErrors(t *testing.T, s *jsonschema.Schema, path string) map[string]er
 		entries, err := os.ReadDir(path)
 		require.NoError(t, err)
 		for _, e := range entries {
-			files = append(files, filepath.Join(path, e.Name()))
+			if !e.IsDir() {
+				files = append(files, filepath.Join(path, e.Name()))
+			}
 		}
 	} else {
 		files = []string{path}

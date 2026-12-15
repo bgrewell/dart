@@ -20,6 +20,7 @@ type Executor struct {
 	now      func() time.Time
 	sleep    func(context.Context, time.Duration) error
 	runID    string
+	logs     func(stepID string) LogSink
 	files    func(stepID string) FileSink
 	started  func(*PlanStep)
 	finished func(*StepResult)
@@ -43,6 +44,11 @@ func WithSleep(sleep func(context.Context, time.Duration) error) ExecutorOption 
 // WithRunID sets the run's ID, which is otherwise made up when it starts.
 func WithRunID(id string) ExecutorOption {
 	return func(e *Executor) { e.runID = id }
+}
+
+// WithLogs gives each step somewhere to store its logs.
+func WithLogs(f func(stepID string) LogSink) ExecutorOption {
+	return func(e *Executor) { e.logs = f }
 }
 
 // WithFiles gives each step somewhere to store the files it produces.
@@ -276,7 +282,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Outcome: ps.Outcome}
 	defer func() { sr.DurationMS = e.now().Sub(start).Milliseconds() }()
 
-	call := ps.Step.Action
+	call := ps.Call
 	ar := &ActionResult{Type: call.Type}
 	sr.Action = ar
 	params, err := e.resolver.ResolveParams(call.Params)
@@ -285,7 +291,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 		e.emitAction(ps, ar)
 		return sr, nil
 	}
-	step := StepContext{StepID: ps.Step.ID}
+	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps)}
 	if ps.Step.Capture != nil {
 		patterns, err := e.capturePatterns(ps.Step.Capture.Files)
 		if err != nil {
@@ -298,10 +304,16 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	if e.files != nil {
 		step.Files = e.files(ps.Step.ID)
 	}
+	if e.logs != nil {
+		step.Logs = e.logs(ps.Step.ID)
+	}
 	actionStart := e.now()
 	obs, err := ps.Action.Run(ctx, step, params)
 	ar.DurationMS = e.now().Sub(actionStart).Milliseconds()
 	ar.Observation = obs.redacted(e.redactor)
+	if o := ar.Observation; o != nil && o.Script != nil {
+		sr.Attempts = o.Script.Attempts
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("canceled: %w", err)
@@ -315,6 +327,13 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 
 	var outputs map[string]any
 	var outputsErr error
+	if obs != nil && obs.Claim != "" {
+		if err := ps.checkClaim(obs.Claim); err != nil {
+			sr.Status = StepError
+			sr.Error = e.redactor.String(err.Error())
+			return sr, obs
+		}
+	}
 	if len(ps.Decide) > 0 {
 		// The outcomes a step decides can read its outputs, so they are
 		// extracted first. An outcome's observation may not hold them:
@@ -454,6 +473,22 @@ func (e *Executor) capturePatterns(files []string) ([]string, error) {
 const CaptureCheck = "capture.files"
 
 func anyMap(m map[string]any) any { return m }
+
+// attemptEvent emits a script's try as it ends. A try that will be
+// retried has status retry; the last has the action's.
+func (e *Executor) attemptEvent(ps *PlanStep) func(Attempt, bool) {
+	return func(a Attempt, retry bool) {
+		d := a.DurationMS
+		status := string(StepPassed)
+		switch {
+		case retry:
+			status = "retry"
+		case a.Error != "":
+			status = string(StepError)
+		}
+		e.emit(Event{Type: EventScriptAttempt, Step: ps.Step.ID, Action: ps.Call.Type, Attempt: a.Attempt, Status: status, DurationMS: &d, Message: e.redactor.String(a.Error)})
+	}
+}
 
 func (e *Executor) emitAction(ps *PlanStep, ar *ActionResult) {
 	d := ar.DurationMS

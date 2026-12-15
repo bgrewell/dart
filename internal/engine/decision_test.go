@@ -131,6 +131,71 @@ steps:
 			errContain: `step "a" is unclassified: nothing passed (none of the assertions can change on another look, so DART decided at once rather than waiting); the step's own assertions failed (fake.check); outcome "full" failed (fake.check); outcome "gone" failed (fake.check; passed: fake.check)`,
 		},
 		{
+			name: "a claimed outcome whose assertions pass is reached, without the own set",
+			src: `outcomes:
+  ok: { default: true }
+  degraded: { assert: [{ type: fake.check, pass: true }] }
+  full: { assert: [{ type: fake.check, pass: true }] }
+steps:
+  - { id: a, title: A, action: { type: fake.ok, claim: degraded }, decide: [degraded, full], assert: [{ type: fake.check, pass: true }] }
+  - { id: b, title: B, action: { type: fake.ok } }
+`,
+			status: RunPassed, outcome: "degraded", rounds: 1,
+			decision: &RunDecision{Result: DecisionOutcome, Step: "a", Outcome: "degraded"},
+			steps:    []stepWant{{"a", "passed", ""}, {"b", "skipped", ""}},
+		},
+		{
+			name: "a claimed outcome without assertions is reached",
+			src: `outcomes:
+  ok: { default: true }
+  degraded: {}
+steps:
+  - { id: a, title: A, action: { type: fake.ok, claim: degraded }, decide: [degraded], assert: [{ type: fake.check, pass: false }] }
+`,
+			status: RunPassed, outcome: "degraded", rounds: 1,
+			decision: &RunDecision{Result: DecisionOutcome, Step: "a", Outcome: "degraded"},
+			steps:    []stepWant{{"a", "passed", ""}},
+		},
+		{
+			name: "a claimed outcome whose assertions fail is unclassified",
+			src: `outcomes:
+  ok: { default: true }
+  degraded: { assert: [{ type: fake.check, pass: false }] }
+steps:
+  - { id: a, title: A, action: { type: fake.ok, claim: degraded }, decide: [degraded], assert: [{ type: fake.check, pass: true }] }
+`,
+			status: RunUnclassified, rounds: 1,
+			decision:   &RunDecision{Result: DecisionUnclassified, Step: "a"},
+			steps:      []stepWant{{"a", "unclassified", ""}},
+			errContain: `script claimed degraded but degraded's assertions did not pass; outcome "degraded" failed (fake.check)`,
+		},
+		{
+			name: "a claim of an outcome the step does not decide is an error",
+			src: `outcomes:
+  ok: { default: true }
+  degraded: { assert: [{ type: fake.check, pass: true }] }
+  full: { assert: [{ type: fake.check, pass: true }] }
+  gone: { assert: [{ type: fake.check, pass: true }] }
+steps:
+  - { id: a, title: A, action: { type: fake.ok, claim: gone }, decide: [degraded, full], assert: [{ type: fake.check, pass: true }] }
+`,
+			status:     RunError,
+			steps:      []stepWant{{"a", "error", ""}},
+			errContain: `script claimed outcome "gone", which step "a" does not decide (decides: degraded, full)`,
+		},
+		{
+			name: "a claim on a step that decides nothing is an error",
+			src: `outcomes:
+  ok: { default: true }
+  degraded: { assert: [{ type: fake.check, pass: true }] }
+steps:
+  - { id: a, title: A, action: { type: fake.ok, claim: degraded }, assert: [{ type: fake.check, pass: true }] }
+`,
+			status:     RunError,
+			steps:      []stepWant{{"a", "error", ""}},
+			errContain: `script claimed outcome "degraded", but step "a" decides no outcomes`,
+		},
+		{
 			name: "the happy path and an outcome pass together: a definition error",
 			src: `outcomes:
   ok: { default: true }
@@ -280,6 +345,9 @@ steps:
 			assert.Equal(t, tt.outcome, res.Outcome)
 			if tt.decision == nil {
 				assert.Nil(t, res.Decision)
+				if tt.errContain != "" {
+					assert.Contains(t, res.Steps[0].Error, tt.errContain)
+				}
 			} else if assert.NotNil(t, res.Decision) {
 				msg := res.Decision.Message
 				res.Decision.Message = ""

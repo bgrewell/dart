@@ -33,6 +33,11 @@ func (f *fakeNode) Setup() error    { return nil }
 func (f *fakeNode) Teardown() error { return nil }
 func (f *fakeNode) Close() error    { return nil }
 func (f *fakeNode) Execute(cmd string, _ ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+	if IsKillCommand(cmd) {
+		// The command it would kill is a fake one, already gone
+		return EndedKillResult(cmd), nil
+	}
+	cmd, _ = UnwrapCommand(cmd)
 	f.mu.Lock()
 	f.commands = append(f.commands, cmd)
 	f.mu.Unlock()
@@ -158,12 +163,12 @@ func TestCLIExecTimeoutAndCancel(t *testing.T) {
 	nodes := map[string]ifaces.Node{LocalTarget: &fakeNode{block: block}}
 	a, _ := registry(t, Options{Nodes: nodes}).LookupAction("cli.exec")
 	_, err := a.Run(context.Background(), engine.StepContext{}, engine.Params{"command": "sleep", "timeout": "20ms"})
-	assert.EqualError(t, err, "timed out after 20ms; the command was not killed")
+	assert.EqualError(t, err, "timed out after 20ms; the command had already ended")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = a.Run(ctx, engine.StepContext{}, engine.Params{"command": "sleep"})
-	assert.EqualError(t, err, "context canceled; the command was not killed")
+	assert.EqualError(t, err, "context canceled; the command had already ended")
 }
 
 func TestHTTPRequest(t *testing.T) {

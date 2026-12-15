@@ -214,7 +214,7 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 			issues = append(issues, i)
 		}
 	}
-	issues = append(issues, compileIssues...)
+	issues = issues.Merge(compileIssues)
 	issues.Sort()
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)
@@ -302,9 +302,7 @@ func (st *suiteRun) result(cases []*suiteCase, started time.Time) *engine.SuiteR
 // finish writes the suite's record.
 func (st *suiteRun) finish(res *engine.SuiteResult, completion runrecord.Completion) error {
 	errs := []error{}
-	for _, d := range st.definitions {
-		errs = append(errs, st.rec.AddDefinition(d))
-	}
+	errs = append(errs, addDefinitions(st.rec, st.definitions)...)
 	names := map[string]bool{}
 	for _, n := range st.resolver.SecretNames() {
 		names[n] = true

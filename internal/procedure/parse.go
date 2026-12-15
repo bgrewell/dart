@@ -39,7 +39,7 @@ var (
 	outcomeKeys   = []string{"default", "description", "assert", "then"}
 	manualKeys    = []string{"instructions", "confirm", "evidence", "timeout", "answers", "mutates", "destructive"}
 	evidenceKeys  = []string{"type", "required"}
-	scriptKeys    = []string{"run", "playwright", "target", "session", "timeout", "inputs", "idempotent", "mutates", "destructive"}
+	scriptKeys    = []string{"run", "playwright", "target", "session", "timeout", "inputs", "retries", "retry_delay", "idempotent", "mutates", "destructive"}
 	captureKeys   = []string{"screenshot", "files"}
 	docKeys       = []string{"include"}
 	defaultsKeys  = []string{"decide_timeout"}
@@ -831,7 +831,13 @@ func (p *parser) script(n, key *yaml.Node, what string) *Script {
 		return s
 	}
 	s.Run = p.optStr(f, "run")
+	if rn := f.val["run"]; rn != nil {
+		s.RunPos = posOf(rn)
+	}
 	s.Playwright = p.optStr(f, "playwright")
+	if pn := f.val["playwright"]; pn != nil {
+		s.PlaywrightPos = posOf(pn)
+	}
 	switch _, hasRun := f.val["run"]; {
 	case hasRun && f.val["playwright"] != nil:
 		p.errorf(posOf(f.key["playwright"]), "script of %s has both run and playwright: give exactly one", what)
@@ -842,6 +848,19 @@ func (p *parser) script(n, key *yaml.Node, what string) *Script {
 	s.Session = p.optStr(f, "session")
 	if tn := f.val["timeout"]; tn != nil {
 		s.Timeout, _ = p.duration(tn, "script.timeout", " of "+what)
+	}
+	if rn := f.val["retries"]; rn != nil {
+		rn = resolve(rn)
+		s.RetriesPos = posOf(rn)
+		n, err := strconv.Atoi(rn.Value)
+		if rn.Kind != yaml.ScalarNode || rn.Tag != "!!int" || err != nil || n < 0 {
+			p.errorf(posOf(rn), "script.retries of %s must be a whole number, 0 or more", what)
+		} else {
+			s.Retries = n
+		}
+	}
+	if dn := f.val["retry_delay"]; dn != nil {
+		s.RetryDelay, _ = p.duration(dn, "script.retry_delay", " of "+what)
 	}
 	if in := f.val["inputs"]; in != nil {
 		in = resolve(in)

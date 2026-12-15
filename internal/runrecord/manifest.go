@@ -32,6 +32,8 @@ const ManifestVersion = 2
 const (
 	KindRecord     artifacts.Kind   = "record"
 	KindDefinition artifacts.Kind   = "definition"
+	KindScript     artifacts.Kind   = "script"
+	KindLog        artifacts.Kind   = "log"
 	SourceDART     artifacts.Source = "dart"
 )
 
@@ -158,6 +160,37 @@ func (r *Recorder) AddDefinition(doc *procedure.Document) error {
 	name := DefinitionsDir + "/" + def.Path
 	copied := []byte(r.opts.Redactor.String(string(data)))
 	if err := r.writeRecordFile(name, copied, fileInfo{kind: KindDefinition, source: SourceDART, mediaType: "application/yaml"}); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.definitions = append(r.definitions, def)
+	r.mu.Unlock()
+	return nil
+}
+
+// AddScript copies a script a procedure runs into definitions/, beside
+// the procedure's copy: rel is its path relative to the procedure's
+// directory, as the definition names it, and hostPath where it is on
+// this host. It is listed with kind script and its own hash and git details.
+// The copy is redacted like a definition.
+func (r *Recorder) AddScript(procedurePath, rel, hostPath string) error {
+	data, err := os.ReadFile(hostPath)
+	if err != nil {
+		return fmt.Errorf("copying script %s: %w", rel, err)
+	}
+	sum := sha256.Sum256(data)
+	def := Definition{ID: rel, Kind: string(KindScript), SHA256: hex.EncodeToString(sum[:]), Git: r.opts.Git(hostPath)}
+	def.Path = path.Join(path.Dir(recordPath(procedurePath, r.opts.Git(procedurePath))), filepath.ToSlash(filepath.Clean(rel)))
+	r.mu.Lock()
+	for _, d := range r.definitions {
+		if d.Path == def.Path {
+			r.mu.Unlock()
+			return nil
+		}
+	}
+	r.mu.Unlock()
+	copied := []byte(r.opts.Redactor.String(string(data)))
+	if err := r.writeRecordFile(DefinitionsDir+"/"+def.Path, copied, fileInfo{kind: KindScript, source: SourceDART, mediaType: "text/plain"}); err != nil {
 		return err
 	}
 	r.mu.Lock()

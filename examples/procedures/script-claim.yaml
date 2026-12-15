@@ -1,0 +1,53 @@
+# A script that claims an outcome. The script reads a status file and
+# says, with a top-level "outcome" key, when the service is degraded;
+# DART then checks the degraded outcome's assertions, and only those.
+#
+#   echo ok > /tmp/dart-status
+#   dart run examples/procedures/script-claim.yaml
+#
+#   echo degraded > /tmp/dart-status
+#   dart run examples/procedures/script-claim.yaml --expect-outcome degraded
+version: 1
+kind: procedure
+
+id: examples.script-claim
+title: Check a service's health
+
+inputs:
+  status_file: { type: string, description: The service's status file, default: /tmp/dart-status }
+
+outcomes:
+  healthy:
+    default: true
+  degraded:
+    # A claim is reached only when these pass: a script that claimed
+    # degraded but reported read-write is unclassified
+    assert:
+      - type: output.equals
+        path: $.mode
+        value: read-only
+    then:
+      - id: note-degraded
+        title: Note that the service is read-only
+        action:
+          type: cli.exec
+          command: echo "the service is degraded and read-only"
+
+steps:
+  - id: check
+    title: Check the service's health
+    script:
+      run: scripts/check-health.sh
+      timeout: 30s
+      retries: 2
+      retry_delay: 1s
+      idempotent: true
+      mutates: false
+      destructive: false
+      inputs:
+        status_file: "{{input.status_file}}"
+    decide: [degraded]
+    assert:
+      - type: output.equals
+        path: $.mode
+        value: read-write

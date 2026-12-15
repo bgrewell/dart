@@ -115,7 +115,11 @@ type blockingNode struct {
 func (blockingNode) Setup() error    { return nil }
 func (blockingNode) Teardown() error { return nil }
 func (blockingNode) Close() error    { return nil }
-func (b blockingNode) Execute(string, ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+func (b blockingNode) Execute(cmd string, _ ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+	if actions.IsKillCommand(cmd) {
+		// The blocked command is a fake one: there is nothing to kill
+		return actions.EndedKillResult(cmd), nil
+	}
 	select {
 	case b.started <- struct{}{}:
 	default:
@@ -483,7 +487,7 @@ func TestEventsAreWrittenAsTheRunGoes(t *testing.T) {
 type stepOneNode struct{ blockingNode }
 
 func (s stepOneNode) Execute(cmd string, opts ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
-	if strings.Contains(cmd, "echo") {
+	if inner, _ := actions.UnwrapCommand(cmd); strings.Contains(inner, "echo") {
 		return echoNode{}.Execute(cmd)
 	}
 	return s.blockingNode.Execute(cmd, opts...)

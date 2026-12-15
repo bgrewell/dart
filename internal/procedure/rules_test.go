@@ -322,6 +322,50 @@ steps:
 			},
 		},
 		{
+			name: "a script's path stays in the procedure's directory and exists",
+			src: procedureWith(`steps:
+  - { id: a, title: A, script: { run: ../x.sh, idempotent: true, mutates: false, destructive: false } }
+  - { id: b, title: B, script: { run: /usr/bin/x.sh, idempotent: true, mutates: false, destructive: false } }
+  - { id: c, title: C, script: { run: scripts/../../x.sh, idempotent: true, mutates: false, destructive: false } }
+  - { id: d, title: D, script: { run: scripts/missing.sh, idempotent: true, mutates: false, destructive: false } }
+  - { id: e, title: E, script: { run: ./scripts/../scripts/w.sh, idempotent: true, mutates: false, destructive: false } }
+  - { id: f, title: F, script: { run: scripts, idempotent: true, mutates: false, destructive: false } }
+`),
+			want: []string{
+				`p.yaml:6:39: error: step "a": script ../x.sh is outside the procedure's directory: a script must be in the procedure's directory or below it`,
+				`p.yaml:7:39: error: step "b": script /usr/bin/x.sh must be relative to the procedure's directory`,
+				`p.yaml:8:39: error: step "c": script scripts/../../x.sh is outside the procedure's directory: a script must be in the procedure's directory or below it`,
+				`p.yaml:9:39: error: step "d" runs script scripts/missing.sh, which does not exist (it is relative to the procedure's directory)`,
+				`p.yaml:11:39: error: step "f" runs script scripts, which is not a regular file`,
+			},
+		},
+		{
+			name: "a playwright script's path is checked without its export",
+			src: procedureWith(`steps:
+  - { id: a, title: A, script: { playwright: t.ts#place, idempotent: true, mutates: false, destructive: false } }
+  - { id: b, title: B, script: { playwright: gone.ts#place, idempotent: true, mutates: false, destructive: false } }
+  - { id: c, title: C, script: { playwright: ../t.ts#place, idempotent: true, mutates: false, destructive: false } }
+`),
+			want: []string{
+				`p.yaml:7:46: error: step "b" runs script gone.ts, which does not exist (it is relative to the procedure's directory)`,
+				`p.yaml:8:46: error: step "c": script ../t.ts is outside the procedure's directory: a script must be in the procedure's directory or below it`,
+			},
+		},
+		{
+			name: "retries need an idempotent script",
+			src: procedureWith(`steps:
+  - { id: a, title: A, script: { run: s.sh, retries: 2, idempotent: false, mutates: false, destructive: false } }
+  - { id: b, title: B, script: { run: s.sh, retries: 2, retry_delay: 5s, idempotent: true, mutates: false, destructive: false } }
+  - { id: c, title: C, script: { run: s.sh, retries: -1, idempotent: true, mutates: false, destructive: false } }
+  - { id: d, title: D, script: { run: s.sh, retries: 0, retry_delay: 2, idempotent: false, mutates: false, destructive: false } }
+`),
+			want: []string{
+				`p.yaml:6:54: error: step "a" retries a script that is not idempotent: retrying it could repeat what it did; mark it idempotent: true, or remove retries`,
+				`p.yaml:8:54: error: script.retries of step "c" must be a whole number, 0 or more`,
+				`p.yaml:9:70: error: script.retry_delay "2" of step "d" has no unit: use a duration such as 2s, 2m or 2h`,
+			},
+		},
+		{
 			name: "capture.files patterns are checked like any other value",
 			src: procedureWith(`inputs:
   svc: { type: string }
@@ -450,7 +494,11 @@ steps:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := writeFiles(t, map[string]string{"p.yaml": tt.src})
+			files := map[string]string{"p.yaml": tt.src}
+			for _, f := range []string{"s.sh", "a.sh", "scripts/w.sh", "t.ts"} {
+				files[f] = "#!/bin/sh\necho '{}'\n"
+			}
+			dir := writeFiles(t, files)
 			_, issues := Check([]string{filepath.Join(dir, "p.yaml")})
 			assert.Equal(t, tt.want, messages(dir, issues))
 		})

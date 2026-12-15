@@ -7,6 +7,7 @@ type EventType string
 const (
 	EventRunStarted         EventType = "run.started"
 	EventStepStarted        EventType = "step.started"
+	EventScriptAttempt      EventType = "script.attempt"
 	EventActionCompleted    EventType = "action.completed"
 	EventAssertionCompleted EventType = "assertion.completed"
 	EventOutputExtracted    EventType = "output.extracted"
@@ -55,4 +56,6 @@ type Event struct {
 	// procedure it runs.
 	Case      string
 	Procedure string
+	// Attempt is a script.attempt event's try, counted from 1.
+	Attempt int
 }

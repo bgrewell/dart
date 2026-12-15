@@ -149,3 +149,13 @@ type FileReader interface {
 	// closes the reader.
 	ReadFile(path string) (io.ReadCloser, error)
 }
+
+// FileWriter is implemented by nodes that can write a file from the host
+// directly, rather than through commands. Script steps prefer it to push
+// their script and input.
+type FileWriter interface {
+	// WriteFile writes data to the file at path on the node, created or
+	// truncated, with mode as its permissions. The file's directory
+	// exists.
+	WriteFile(path string, data []byte, mode uint32) error
+}

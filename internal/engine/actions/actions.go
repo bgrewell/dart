@@ -3,7 +3,9 @@
 package actions
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/pkg/ifaces"
@@ -15,11 +17,24 @@ type Options struct {
 	Nodes map[string]ifaces.Node
 	// Transport, when set, carries http.request's requests, for tests.
 	Transport http.RoundTripper
+	// KillGrace is how long a timed-out command has between SIGTERM and
+	// SIGKILL; zero means DefaultKillGrace.
+	KillGrace time.Duration
+	// Sleep, when set, waits between a script's tries, for tests.
+	Sleep func(context.Context, time.Duration) error
 }
 
 // Register adds the built-in actions to reg.
 func Register(reg *engine.Registry, opts Options) error {
-	for _, a := range []engine.Action{cliExec(opts.Nodes), httpRequest(opts.Transport)} {
+	k := killer{grace: opts.KillGrace}
+	if k.grace <= 0 {
+		k.grace = DefaultKillGrace
+	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	for _, a := range []engine.Action{cliExec(opts.Nodes, k), httpRequest(opts.Transport), scriptRun(opts.Nodes, k, sleep)} {
 		if err := reg.AddAction(a); err != nil {
 			return err
 		}

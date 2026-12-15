@@ -458,3 +458,47 @@ func TestSuiteStatus(t *testing.T) {
 		})
 	}
 }
+
+// A script step's stderr is stored redacted under logs/ and listed among
+// the step's artifacts; the script itself is copied beside its procedure.
+func TestLogsAndScripts(t *testing.T) {
+	red := &engine.Redactor{}
+	red.Add("p@ss/word")
+	r, dir := newRecorder(t, red, nil)
+	name, err := r.StepLogs("s").AddLog("stderr", strings.NewReader("token p@ss/word\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "logs/s.stderr.log", name)
+	data, err := os.ReadFile(filepath.Join(dir, "logs", "s.stderr.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "token ***\n", string(data))
+
+	src := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "scripts"), 0o755))
+	script := filepath.Join(src, "scripts", "w.sh")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho p@ss/word\n"), 0o755))
+	proc := filepath.Join(src, "p.yaml")
+	require.NoError(t, r.AddScript(proc, "scripts/w.sh", script))
+	require.NoError(t, r.AddScript(proc, "scripts/w.sh", script), "a script run twice is copied once")
+	r.Event(engine.Event{Type: engine.EventActionCompleted, Step: "s"})
+
+	require.NoError(t, r.Finish(&engine.RunResult{Steps: []*engine.StepResult{}}, Completed, Meta{}))
+	m := readManifest(t, dir)
+	require.Len(t, m.Definitions, 1)
+	d := m.Definitions[0]
+	assert.Equal(t, "script", d.Kind)
+	assert.Equal(t, "scripts/w.sh", d.ID)
+	// The fake git puts the procedure at procs/p.yaml
+	assert.Equal(t, "procs/scripts/w.sh", d.Path, "beside the procedure's copy")
+	copied, err := os.ReadFile(filepath.Join(dir, "definitions", "procs", "scripts", "w.sh"))
+	require.NoError(t, err)
+	assert.Equal(t, "#!/bin/sh\necho ***\n", string(copied))
+	kinds := map[string]string{}
+	for _, f := range m.Files {
+		kinds[f.Path] = string(f.Kind)
+	}
+	assert.Equal(t, "log", kinds["logs/s.stderr.log"])
+	assert.Equal(t, "script", kinds["definitions/procs/scripts/w.sh"])
+	events, err := os.ReadFile(filepath.Join(dir, EventsFile))
+	require.NoError(t, err)
+	assert.Contains(t, string(events), `"artifacts":["logs/s.stderr.log"]`)
+}

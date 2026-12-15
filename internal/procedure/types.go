@@ -344,14 +344,22 @@ type Answer struct {
 // Script is a step that runs a program under the JSON stdin/stdout
 // contract.
 type Script struct {
-	// Exactly one of Run and Playwright is set.
-	Run        string
-	Playwright string
+	// Exactly one of Run and Playwright is set. Run is relative to the
+	// procedure file's directory.
+	Run           string
+	RunPos        Position
+	Playwright    string
+	PlaywrightPos Position
 	// Target names the node a run: script executes on.
 	Target  string
 	Session string
 	Timeout time.Duration
 	Inputs  map[string]any
+	// Retries is how many more times a failed run is tried; RetryDelay is
+	// the wait between tries, zero when not given (DefaultRetryDelay).
+	Retries    int
+	RetriesPos Position
+	RetryDelay time.Duration
 	// The safety flags are required; nil only in a definition that failed
 	// validation.
 	Idempotent  *bool
@@ -360,6 +368,10 @@ type Script struct {
 
 	Pos Position
 }
+
+// DefaultRetryDelay is the wait between a script's tries when
+// script.retry_delay is not given.
+const DefaultRetryDelay = time.Second
 
 // Capture lists what a step records for documentation and evidence.
 type Capture struct {

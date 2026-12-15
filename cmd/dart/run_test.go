@@ -28,6 +28,10 @@ func (echoNode) Setup() error    { return nil }
 func (echoNode) Teardown() error { return nil }
 func (echoNode) Close() error    { return nil }
 func (echoNode) Execute(cmd string, _ ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+	if actions.IsKillCommand(cmd) {
+		return actions.EndedKillResult(cmd), nil
+	}
+	cmd, _ = actions.UnwrapCommand(cmd)
 	// Echo the step's own command, without the artifacts prefix
 	if _, rest, ok := strings.Cut(cmd, "export "+actions.AliasEnvVar+"; "); ok {
 		cmd = rest

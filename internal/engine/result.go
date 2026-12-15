@@ -106,6 +106,9 @@ type StepDecision struct {
 	// Result is continue, outcome, unclassified, ambiguous or error.
 	Result  string `json:"result"`
 	Outcome string `json:"outcome,omitempty"`
+	// Claimed is the outcome the step's script claimed, if it claimed
+	// one; then only that outcome's assertions were evaluated.
+	Claimed string `json:"claimed,omitempty"`
 	// TimeoutMS is how long the decision could take; Live says whether
 	// any assertion could change its answer, which makes it poll.
 	TimeoutMS int64           `json:"timeout_ms"`
@@ -143,6 +146,9 @@ type StepResult struct {
 	Outputs    map[string]any     `json:"outputs,omitempty"`
 	// Decision is set on a step that decides outcomes.
 	Decision *StepDecision `json:"decision,omitempty"`
+	// Attempts are a script step's tries, in order; only script steps
+	// have them.
+	Attempts []Attempt `json:"attempts,omitempty"`
 }
 
 // ActionResult is the result of a step's action.

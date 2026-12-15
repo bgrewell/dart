@@ -19,7 +19,7 @@ func fakeRegistry(t *testing.T) *Registry {
 	reg := NewRegistry()
 	require.NoError(t, reg.AddAction(Action{
 		Name: "fake.ok", Observes: "fake",
-		Params: []Param{{Name: "doc", Type: ParamAny}, {Name: "code", Type: ParamInt}, {Name: "node", Type: ParamString}},
+		Params: []Param{{Name: "doc", Type: ParamAny}, {Name: "code", Type: ParamInt}, {Name: "node", Type: ParamString}, {Name: "claim", Type: ParamString}},
 		Preflight: func(p Params, pending map[string]bool) []error {
 			if n, ok := p["node"]; ok && n != "here" && !pending["node"] {
 				return []error{fmt.Errorf("node %v is not defined", n)}
@@ -33,6 +33,8 @@ func fakeRegistry(t *testing.T) *Registry {
 			}
 			code, _ := p.Int("code", 0)
 			obs.CLI.ExitCode = code
+			// A script's claim of an outcome
+			obs.Claim = p.text("claim")
 			return obs, nil
 		},
 		Implicit: func(o *Observation) Verdict {
@@ -104,13 +106,13 @@ func TestCompileRefuses(t *testing.T) {
 			src: head + `steps:
   - id: s
     title: S
-    script: { run: x.sh, idempotent: true, mutates: false, destructive: false }
+    script: { playwright: x.spec.ts, idempotent: true, mutates: false, destructive: false }
   - id: m
     title: M
     manual: { instructions: do it }
 `,
 			want: []string{
-				`p.yaml:8:13: error: step "s": script steps arrive in Phase 1 PR 6`,
+				`p.yaml:8:13: error: step "s": script.playwright arrives in Phase 2, with the browser actions`,
 				`p.yaml:11:13: error: step "m": manual steps arrive in Phase 1 PR 7`,
 			},
 		},

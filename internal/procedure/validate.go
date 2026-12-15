@@ -2,6 +2,9 @@ package procedure
 
 import (
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -78,18 +81,27 @@ type procValidator struct {
 }
 
 func (v *procValidator) validate() {
+	v.scripts()
 	v.stepIDs()
 	v.outcomes()
 	v.decisions()
 	v.outcomeAssertions()
 	v.calls()
+	if rc, ok := v.catalog.(ReadCatalog); ok {
+		*v.issues = append(*v.issues, ReadIssues(v.file, v.proc, rc)...)
+	}
 	v.references()
 }
 
 // allSteps returns the main steps and then every outcome's then: steps.
 func (v *procValidator) allSteps() []*Step {
-	steps := append([]*Step(nil), v.proc.Steps...)
-	for _, o := range v.proc.Outcomes {
+	return v.proc.AllSteps()
+}
+
+// AllSteps returns the main steps and then every outcome's then: steps.
+func (p *Procedure) AllSteps() []*Step {
+	steps := append([]*Step(nil), p.Steps...)
+	for _, o := range p.Outcomes {
 		steps = append(steps, o.Then...)
 	}
 	return steps
@@ -467,4 +479,64 @@ func validateRequires(set *Set, issues *Issues) {
 			visit(d)
 		}
 	}
+}
+
+// scripts checks each script step's run path and its retries. The path is
+// relative to the procedure file's directory and must name a file inside
+// that directory's tree; a script is retried only when it is idempotent
+// (plan 10.2).
+func (v *procValidator) scripts() {
+	for _, s := range v.allSteps() {
+		sc := s.Script
+		if sc == nil {
+			continue
+		}
+		if sc.Retries > 0 && (sc.Idempotent == nil || !*sc.Idempotent) {
+			v.errorf(sc.RetriesPos, "step %q retries a script that is not idempotent: retrying it could repeat what it did; mark it idempotent: true, or remove retries", s.ID)
+		}
+		name, pos := sc.Run, sc.RunPos
+		if name == "" {
+			// A playwright script names an export after #, which is not
+			// part of the file's path
+			name, _, _ = strings.Cut(sc.Playwright, "#")
+			pos = sc.PlaywrightPos
+		}
+		if name == "" {
+			continue
+		}
+		rel, err := ScriptPath(name)
+		if err != nil {
+			v.errorf(pos, "step %q: %v", s.ID, err)
+			continue
+		}
+		// Whether the script exists is checked only for a definition
+		// read from a file
+		if info, err := os.Stat(v.file); err != nil || info.IsDir() {
+			continue
+		}
+		full := filepath.Join(filepath.Dir(v.file), rel)
+		info, err := os.Stat(full)
+		switch {
+		case err != nil:
+			v.errorf(pos, "step %q runs script %s, which does not exist (it is relative to the procedure's directory)", s.ID, name)
+		case !info.Mode().IsRegular():
+			v.errorf(pos, "step %q runs script %s, which is not a regular file", s.ID, name)
+		}
+	}
+}
+
+// ScriptPath checks a script step's run path and returns it cleaned. It
+// must be relative and stay inside the procedure's directory tree.
+func ScriptPath(run string) (string, error) {
+	if filepath.IsAbs(run) || path.IsAbs(run) || filepath.VolumeName(run) != "" {
+		return "", fmt.Errorf("script %s must be relative to the procedure's directory", run)
+	}
+	clean := filepath.Clean(filepath.FromSlash(run))
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("script %s is outside the procedure's directory: a script must be in the procedure's directory or below it", run)
+	}
+	if clean == "." {
+		return "", fmt.Errorf("script %s names the procedure's directory, not a file", run)
+	}
+	return clean, nil
 }

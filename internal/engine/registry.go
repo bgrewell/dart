@@ -58,7 +58,8 @@ type FileSink interface {
 
 // StepContext is what an action knows about the step it runs for.
 type StepContext struct {
-	// StepID is the step's id.
+	// RunID is the run's id, and StepID the step's.
+	RunID  string
 	StepID string
 	// Files stores files the step produces: what its command leaves in
 	// DART_ARTIFACTS_DIR and what Capture matches. It is nil when the run
@@ -66,10 +67,27 @@ type StepContext struct {
 	Files FileSink
 	// Capture holds the step's capture.files patterns.
 	Capture []string
+	// Logs stores the step's logs, such as a script's stderr. It is nil
+	// when the run keeps no record.
+	Logs LogSink
+	// Attempt, when set, is told of each try of a script as soon as it
+	// ends, and whether it will be tried again, so its event is written
+	// as the run goes.
+	Attempt func(a Attempt, retry bool)
+}
+
+// LogSink stores a step's logs in the run record.
+type LogSink interface {
+	// AddLog stores r as the log called name, redacted, and returns its
+	// path in the record.
+	AddLog(name string, r io.Reader) (string, error)
 }
 
 // Action is a registered action type.
 type Action struct {
+	// Internal is set on an action no definition names in an action:
+	// block, such as script.run, which runs script steps.
+	Internal    bool
 	Name        string
 	Description string
 	Params      []Param
@@ -201,10 +219,36 @@ func (r *Registry) Assertions() []*Assertion {
 // Action implements procedure.TypeCatalog.
 func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 	a, ok := r.actions[name]
-	if !ok {
+	if !ok || a.Internal {
 		return nil, false
 	}
 	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+}
+
+// Requires implements procedure.ReadCatalog: the kind of result an
+// assertion type reads.
+func (r *Registry) Requires(assertion string) string {
+	if a, ok := r.assertions[assertion]; ok {
+		return a.Requires
+	}
+	return ""
+}
+
+// Observes implements procedure.ReadCatalog: the kind of result a step's
+// action produces, and what it runs, for messages.
+func (r *Registry) Observes(s *procedure.Step) (kind, runs string) {
+	name := ""
+	switch {
+	case s.Action != nil:
+		name, runs = s.Action.Type, s.Action.Type
+	case s.Script != nil && s.Script.Run != "":
+		name, runs = ScriptAction, "a script"
+	}
+	a, ok := r.actions[name]
+	if !ok || (s.Action != nil && a.Internal) {
+		return "", ""
+	}
+	return a.Observes, runs
 }
 
 // Assertion implements procedure.TypeCatalog.

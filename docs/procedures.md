@@ -26,6 +26,11 @@ dart validate login.yaml suite.yaml   # files
 dart validate --format json ./procedures
 ```
 
+- **Types:** action and assertion types are checked against this build:
+  an unknown type is a warning, and a known type's parameters are
+  checked. An assertion that cannot read the result it would judge, such
+  as `cli.exit_code` on an `http.request` or script step, is an error,
+  reported exactly as `dart run` reports it.
 - **Directories:** in a directory, `dart validate` reads every `*.yaml` and
   `*.yml` file that declares `kind: procedure` or `kind: suite`, or that has
   `version: 1`, so a misspelt or missing kind is reported rather than
@@ -88,7 +93,7 @@ What happens, in order:
    runs (exit `5`); if it already holds files, nothing runs (exit `2`).
 3. **Pre-flight.** The inputs are bound, every `input`, `env`, `secret`
    and `os` reference in the procedure is resolved, and every `cli.exec`
-   `target` is checked, including one given by a reference such as
+   and script `target` is checked, including one given by a reference such as
    `{{input.node}}`. Problems, such as a missing required input, an
    unset `env` value, a missing secret, an unreadable secrets file or a
    target with no node, are reported all together, and nothing runs
@@ -221,8 +226,8 @@ Encode such a secret before it goes into a URL, or send it in a header.
 | `0` | Every step passed, and the run ended with the expected outcome. |
 | `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
 | `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
-| `3` | `unclassified`: a decision point where nothing passed. |
-| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; two sets passing at once at a decision point; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
+| `3` | `unclassified`: a decision point where nothing passed, or a script claimed an outcome whose assertions did not pass. |
+| `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
 
 A procedure that reaches a non-default outcome does not pass by default,
 so a CI job running `dart run` cannot mistake "quota exceeded" for
@@ -245,12 +250,15 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── results.json         the result, as dart run --format json prints it
 ├── junit.xml            the result for CI test panels
 ├── definitions/
-│   └── examples/procedures/local-hello.yaml   the procedure, and those it requires
+│   └── examples/procedures/local-hello.yaml   the procedure, those it requires, and their scripts
+├── logs/
+│   └── <step id>.stderr.log   what a script step's script wrote on stderr
 └── files/
     └── <step id>/       files the step captured
 ```
 
-`files/` exists only when a step captured something.
+`files/` exists only when a step captured something, and `logs/` only
+when a script wrote on stderr.
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -267,13 +275,15 @@ One JSON object per line, written as each event happens. Every event
 has `schema_version` (1), `run_id`, `seq`, `time`, `type`, `procedure`
 and `artifacts` (the files the step stored so far, on `action.completed`
 and `step.finished`), and, where they apply, `step`, `action`,
-`assertion`, `index`, `implicit`, `status`, `duration_ms`, `message` and
-`outcome` (on an outcome's assertions and `then:` steps).
+`assertion`, `index`, `implicit`, `status`, `duration_ms`, `message`,
+`outcome` (on an outcome's assertions and `then:` steps) and `attempt`
+(on `script.attempt`).
 
 | Type | When |
 |---|---|
 | `run.started` | The run starts. |
 | `step.started` | A step starts; `message` is its title. |
+| `script.attempt` | One try of a script step's script, sent as soon as the try ends: `attempt` counts from 1; `status` is `retry` for a try that will be retried, else the action's `passed` or `error`. |
 | `action.completed` | The step's action ended: `status` is `passed` or `error`. |
 | `assertion.completed` | An assertion was judged; `index` is its place in `assert:`, `-1` for an implicit check. |
 | `output.extracted` | An output was read: `output` is its name, and `value` its value when short. |
@@ -332,7 +342,9 @@ with its error; a skipped step is `<skipped/>`.
                                       // a build without stamped versions (go build, go run) records
                                       // the commit, and "dirty", from Go's build information
   "host": { "os": "linux", "arch": "amd64" },
-  "definitions": [{                   // the procedure, then the loaded procedures it requires
+  "definitions": [{                   // the procedure, then the loaded procedures it requires, and
+                                      // the scripts they run, with kind script and the script's
+                                      // path as the definition names it as id
     "path": "examples/procedures/local-hello.yaml",   // also its place under definitions/
     "id": "examples.local-hello",
     "kind": "procedure",
@@ -348,7 +360,7 @@ with its error; a skipped step is `<skipped/>`.
   "secrets": [],                      // the names of the secrets used, never their values
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
-    "kind": "file",                   // record, definition or file
+    "kind": "file",                   // record, definition, script, log or file
     "source": "execute",              // dart for the record's own files
     "sha256": "…",
     "size": 1832,
@@ -722,6 +734,10 @@ Every step has an `id` and a `title`, and exactly one of `action`,
 
 ### Script steps
 
+A script step runs a program you keep beside the procedure. DART sends
+it its inputs as JSON and reads back one JSON object, which the step's
+assertions and outputs read like any other document.
+
 ```yaml
 - id: wait-for-cluster
   title: Wait for the cluster to settle
@@ -729,6 +745,8 @@ Every step has an `id` and a `title`, and exactly one of `action`,
     run: ./scripts/wait-ready.sh    # or playwright: ./topology.ts#placeGnb
     target: control-plane
     timeout: 15m
+    retries: 2
+    retry_delay: 5s
     idempotent: true
     mutates: false
     destructive: false
@@ -736,11 +754,129 @@ Every step has an `id` and a `title`, and exactly one of `action`,
       expected_nodes: "{{env.node_count}}"
   outputs:
     ready_at: $.ready_at
+  assert:
+    - type: output.equals
+      path: $.pending
+      value: 0
 ```
 
+| Key | Meaning |
+|---|---|
+| `run` | The script, relative to the procedure file's directory. It must be a file in that directory or below it: an absolute path, or one that leads out with `..` or a symbolic link, is refused. A missing script is a `dart validate` error. |
+| `playwright` | A browser script. It is validated (the file before `#` must exist) but not run until Phase 2: `dart run` refuses it. |
+| `target` | The node to run on (default `local`). |
+| `timeout` | How long each try may take (default: no limit). |
+| `inputs` | A mapping, resolved like any parameter, keeping its types. |
+| `retries` | How many more times to try a script that failed (default `0`). Needs `idempotent: true`. |
+| `retry_delay` | The wait between tries (default `1s`). |
+| `idempotent`, `mutates`, `destructive` | Required, as true or false. DART cannot infer them. |
+
 - A script step gives exactly one of `run` or `playwright`.
-- `idempotent`, `mutates` and `destructive` are required, as true or
-  false. DART cannot infer them.
+
+[`examples/procedures/script-wait.yaml`](../examples/procedures/script-wait.yaml)
+runs [`scripts/wait-ready.sh`](../examples/procedures/scripts/wait-ready.sh),
+a portable `sh` script that waits for a file or a port:
+
+```bash
+(sleep 3; touch /tmp/dart-ready) &
+dart run examples/procedures/script-wait.yaml
+```
+
+**The contract.** For each try, DART:
+
+1. makes a new directory on the target that only its owner can read
+   (a temporary directory on the local node, `/tmp/dart-script-<random>`
+   elsewhere), and copies the script into it as `script` (mode `700`)
+   and the inputs as `input.json` (mode `600`);
+2. runs `./script < input.json` in that directory, with these
+   environment variables:
+
+   | Variable | Value |
+   |---|---|
+   | `DART_RUN_ID` | The run's id. |
+   | `DART_STEP_ID` | The step's id. |
+   | `DART_ARTIFACTS_DIR`, `DART_ARTIFACT_DIR` | A directory whose files are stored in the run record under `files/<step id>/`, as for `cli.exec`; set when the run keeps a record. `capture.files` works too. |
+
+3. removes the directory, whether the script passed or not.
+
+The script must start with a shebang line, such as `#!/bin/sh`: DART
+runs it as a program. A script without one is a step error.
+
+Its **stdout** must be exactly one JSON object, with any whitespace
+around it. That object, as printed, is the step's document: `outputs`,
+`output.equals`, `json.contains` and `json.not_contains` read it.
+Anything else is a step error (exit `5`) quoting the output: nothing
+printed, text that is not JSON, a JSON value that is not an object, or
+more after the object. A non-zero exit is a step error too, quoting
+stderr. The `cli.*` assertions read a command's result, so they are a
+definition error on a script step, which `dart validate` reports as
+`dart run` does.
+
+Its **stderr** is for progress and diagnostics. It is stored, redacted,
+in `logs/<step id>.stderr.log` and listed among the step's artifacts.
+
+**Secret inputs.** `input.json` holds the inputs as resolved, secrets
+included, so a secret is briefly in a file on the target, readable only
+by the user the script runs as, until the try ends and the directory is
+removed. On a node other than `local`, the files are written through
+commands, so the encoded inputs are briefly on that node's command
+lines too. Give a script a secret only when it needs it.
+
+**Claiming an outcome.** On a step that decides outcomes, the script can
+say which outcome happened, with a top-level `"outcome"` key:
+
+```json
+{"outcome": "degraded", "mode": "read-only"}
+```
+
+- The outcome must be one of the step's `decide:` list. Any other, or a
+  claim on a step that decides nothing, is a step error (exit `5`):
+  `script claimed outcome "x", which step "s" does not decide (decides:
+  a, b)`.
+- DART then checks the claimed outcome's assertions, and only those, not
+  the step's own. If they pass, or there are none, the outcome is
+  reached. If they fail, the run is unclassified (exit `3`): `script
+  claimed degraded but degraded's assertions did not pass`.
+- Without a claim, the step decides as any other: see
+  [Outcomes](#outcomes).
+- The `outcome` key stays in the document.
+
+See `examples/procedures/script-claim.yaml`.
+
+**Retries.** A try that exits non-zero, times out, or prints no valid
+object is tried again, up to `retries` times, after `retry_delay`. An
+assertion that fails, or an outcome claim, is never retried: the script
+ran and said what it found. Every try is recorded, in the step's
+`attempts` in `results.json`, and as a `script.attempt` event written
+as the try ends. Each entry has every field:
+
+```json
+"attempts": [
+  {"attempt": 1, "exit_code": 1, "duration_ms": 21, "error": "command failed with exit code 1: unknown status: broken"},
+  {"attempt": 2, "exit_code": null, "duration_ms": 1003, "error": "timed out after 1s; the process group was killed"},
+  {"attempt": 3, "exit_code": 0, "duration_ms": 19, "error": null}
+]
+```
+
+`exit_code` is `null` for a try that did not exit, such as one that
+timed out, and `error` is `null` for a try that succeeded. The stderr log separates the tries' output.
+Retrying runs the script again, so only an idempotent script may be
+retried: `retries` without `idempotent: true` is a validation error.
+
+### Timeouts and killing
+
+A `cli.exec` command or a script that runs past its `timeout`, or whose
+run is canceled (Ctrl-C), is killed with every process it started. DART
+starts it in a process group of its own (with `setsid`), sends the group
+`SIGTERM`, and `SIGKILL` 5 seconds later if anything is still running.
+The step's error says what happened: `timed out after 1s; the process
+group was killed`, or why the kill failed. On a node without `setsid`,
+only the command itself can be killed, and the error says so.
+
+Running a command this way does not change its exit code, stdout or
+stderr, with one exception: a command that a signal ends exits 128 plus
+the signal's number, as a shell reports it. On Windows, the local node
+cannot kill a command, and the error says it was not killed.
 
 ### Outcomes and decisions
 
@@ -863,7 +999,7 @@ Runs a shell command (`/bin/sh`) on a node.
 | `target` | The node (default `local`, the only node until environment files arrive). |
 | `env` | A mapping of environment variables for the command. |
 | `workdir` | The directory to run in. |
-| `timeout` | How long to wait, such as `30s` (default: no limit). A command that times out is an error; it is not killed. |
+| `timeout` | How long to wait, such as `30s` (default: no limit). A command that times out is an error, and is killed with every process it started: see [Timeouts](#timeouts-and-killing). |
 
 It records the exit code, stdout, stderr and duration. If stdout is JSON,
 it is the step's document, which outputs and the `json.*` and

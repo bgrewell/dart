@@ -63,7 +63,11 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 	}
 	steps := func(where string, list []*procedure.Step) {
 		for _, s := range list {
-			if c := s.Action; c != nil {
+			c := s.Action
+			if s.Script != nil && s.Script.Run != "" {
+				c = ScriptCall(s, "")
+			}
+			if c != nil {
 				resolved, pending := Params{}, map[string]bool{}
 				for _, k := range sortedKeys(c.Params) {
 					if !refs(c.Params[k]) {
