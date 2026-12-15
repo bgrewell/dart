@@ -28,11 +28,19 @@ func (e *Executor) decide(ctx context.Context, ps *PlanStep, sr *StepResult, obs
 	for i, o := range ps.Decide {
 		names[i] = o.Outcome.Name
 	}
-	e.emit(Event{Type: EventDecisionStarted, Step: ps.Step.ID,
-		Message: fmt.Sprintf("deciding between continuing and %s", strings.Join(quoteAll(names), ", "))})
+	claim := ""
+	if obs != nil {
+		claim = obs.Claim
+	}
+	d.Claimed = claim
+	msg := fmt.Sprintf("deciding between continuing and %s", strings.Join(quoteAll(names), ", "))
+	if claim != "" {
+		msg = fmt.Sprintf("the script claimed outcome %q: checking its assertions", claim)
+	}
+	e.emit(Event{Type: EventDecisionStarted, Step: ps.Step.ID, Message: msg})
 	start := e.now()
 	for n := 1; ; n++ {
-		round := DecisionRound{Round: n, AtMS: e.now().Sub(start).Milliseconds(), Sets: e.round(ps, obs)}
+		round := DecisionRound{Round: n, AtMS: e.now().Sub(start).Milliseconds(), Sets: e.round(ps, obs, claim)}
 		d.Rounds = append(d.Rounds, round)
 		var passed []string
 		for _, set := range round.Sets {
@@ -56,15 +64,20 @@ func (e *Executor) decide(ctx context.Context, ps *PlanStep, sr *StepResult, obs
 				e.emitAssertion(ps.Step.ID, r)
 			}
 		}
-		e.settle(ctx, ps, sr, round, passed)
+		e.settle(ctx, ps, sr, round, passed, claim)
 		return
 	}
 }
 
 // settle records how a decision ended.
-func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, round DecisionRound, passed []string) {
+func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, round DecisionRound, passed []string, claim string) {
 	d := sr.Decision
 	switch {
+	case claim != "" && len(passed) == 0 && ctx.Err() == nil && roundErr(round) == "":
+		d.Result = DecisionUnclassified
+		sr.Status = StepUnclassified
+		sr.Error = fmt.Sprintf("script claimed %s but %s's assertions did not pass; %s", claim, claim, roundSummary(round))
+		e.emit(Event{Type: EventUnclassified, Step: ps.Step.ID, Message: sr.Error})
 	case len(passed) == 1 && passed[0] == SetHappyPath:
 		d.Result = DecisionContinue
 		sr.Status = StepPassed
@@ -102,9 +115,16 @@ func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, rou
 }
 
 // round evaluates every set a decision weighs, the step's own first.
-func (e *Executor) round(ps *PlanStep, obs *Observation) []SetEvaluation {
-	sets := []SetEvaluation{e.evalSet(SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs)}
+// When the script claimed an outcome, it evaluates that outcome's alone.
+func (e *Executor) round(ps *PlanStep, obs *Observation, claim string) []SetEvaluation {
+	var sets []SetEvaluation
+	if claim == "" {
+		sets = append(sets, e.evalSet(SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs))
+	}
 	for _, o := range ps.Decide {
+		if claim != "" && o.Outcome.Name != claim {
+			continue
+		}
 		sets = append(sets, e.evalSet(o.Outcome.Name, o.Outcome.Assert, o.Asserts, nil, obs))
 	}
 	return sets
@@ -202,4 +222,20 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// checkClaim checks that the outcome a script claimed is one its step
+// decides.
+func (ps *PlanStep) checkClaim(claim string) error {
+	if len(ps.Decide) == 0 {
+		return fmt.Errorf("script claimed outcome %q, but step %q decides no outcomes: give it decide: [%s], or have the script not claim one", claim, ps.Step.ID, claim)
+	}
+	names := make([]string, len(ps.Decide))
+	for i, o := range ps.Decide {
+		if o.Outcome.Name == claim {
+			return nil
+		}
+		names[i] = o.Outcome.Name
+	}
+	return fmt.Errorf("script claimed outcome %q, which step %q does not decide (decides: %s)", claim, ps.Step.ID, strings.Join(names, ", "))
 }

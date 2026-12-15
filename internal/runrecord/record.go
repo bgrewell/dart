@@ -28,6 +28,7 @@ const (
 	JUnitFile      = "junit.xml"
 	DefinitionsDir = "definitions"
 	FilesDir       = "files"
+	LogsDir        = "logs"
 )
 
 // ErrNotEmpty is returned by New for a run directory that already holds
@@ -150,6 +151,7 @@ type eventLine struct {
 	Output        string          `json:"output,omitempty"`
 	Outcome       string          `json:"outcome,omitempty"`
 	Value         json.RawMessage `json:"value,omitempty"`
+	Attempt       int             `json:"attempt,omitempty"`
 	Artifacts     []string        `json:"artifacts"`
 }
 
@@ -182,6 +184,7 @@ func (r *Recorder) Event(ev engine.Event) {
 		Message:       red.String(ev.Message),
 		Output:        ev.Output,
 		Outcome:       ev.Outcome,
+		Attempt:       ev.Attempt,
 		Artifacts:     []string{},
 	}
 	if ev.Procedure != "" {
@@ -218,6 +221,33 @@ func marshal(v any) ([]byte, error) {
 // StepFiles returns where step stores its files: files/<step id>/.
 func (r *Recorder) StepFiles(step string) engine.FileSink {
 	return &stepSink{r: r, step: step}
+}
+
+// StepLogs returns where step stores its logs: logs/<step id>.<name>.log.
+func (r *Recorder) StepLogs(step string) engine.LogSink {
+	return &logSink{r: r, step: step}
+}
+
+type logSink struct {
+	r    *Recorder
+	step string
+}
+
+// AddLog stores a step's log as logs/<step>.<name>.log, redacted, and
+// lists it among the step's artifacts.
+func (s *logSink) AddLog(name string, src io.Reader) (string, error) {
+	data, err := io.ReadAll(src)
+	if err != nil {
+		return "", err
+	}
+	recPath := LogsDir + "/" + s.step + "." + name + ".log"
+	if err := s.r.writeRecordFile(recPath, []byte(s.r.opts.Redactor.String(string(data))), fileInfo{kind: KindLog, source: SourceDART, step: s.step, sensitivity: SensitivityRedacted, mediaType: "text/plain"}); err != nil {
+		return "", fmt.Errorf("storing %s: %w", recPath, err)
+	}
+	s.r.mu.Lock()
+	s.r.stepFiles[s.step] = append(s.r.stepFiles[s.step], recPath)
+	s.r.mu.Unlock()
+	return recPath, nil
 }
 
 type stepSink struct {

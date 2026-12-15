@@ -1,0 +1,44 @@
+# A script step: wait until a file appears, then use when it did.
+#
+#   (sleep 3; touch /tmp/dart-ready) &
+#   dart run examples/procedures/script-wait.yaml
+#
+# The script gets its inputs as JSON on stdin and prints one JSON object,
+# which the step's assertions and outputs read.
+version: 1
+kind: procedure
+
+id: examples.script-wait
+title: Wait for a file, then report when it appeared
+
+inputs:
+  file: { type: string, description: The file to wait for, default: /tmp/dart-ready }
+  wait_seconds: { type: integer, description: How long to wait, default: 30 }
+
+steps:
+  - id: wait-ready
+    title: Wait for the file
+    script:
+      run: scripts/wait-ready.sh
+      timeout: 1m
+      idempotent: true
+      mutates: false
+      destructive: false
+      inputs:
+        file: "{{input.file}}"
+        wait_seconds: "{{input.wait_seconds}}"
+    outputs:
+      ready_at: $.ready_at
+    assert:
+      - type: output.equals
+        path: $.pending
+        value: 0
+
+  - id: report
+    title: Report when it was ready
+    action:
+      type: cli.exec
+      command: echo "ready at {{steps.wait-ready.outputs.ready_at}}"
+    assert:
+      - type: cli.contains
+        value: ready at

@@ -3,7 +3,6 @@ package actions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -21,7 +20,7 @@ const LocalTarget = "local"
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func cliExec(nodes map[string]ifaces.Node) engine.Action {
+func cliExec(nodes map[string]ifaces.Node, k killer) engine.Action {
 	return engine.Action{
 		Name:        "cli.exec",
 		Description: "Run a shell command on a node and observe its exit code and output. Its JSON document is stdout, when stdout is JSON.",
@@ -31,7 +30,7 @@ func cliExec(nodes map[string]ifaces.Node) engine.Action {
 			{Name: "target", Type: engine.ParamString, Description: "The node to run on (default local)."},
 			{Name: "env", Type: engine.ParamStringMap, Description: "Environment variables for the command."},
 			{Name: "workdir", Type: engine.ParamString, Description: "The directory to run in."},
-			{Name: "timeout", Type: engine.ParamDuration, Description: "How long to wait for the command (default: no limit)."},
+			{Name: "timeout", Type: engine.ParamDuration, Description: "How long to wait for the command, which is then killed with its process group (default: no limit)."},
 		},
 		Check: func(p engine.Params) []engine.Problem {
 			var out []engine.Problem
@@ -45,7 +44,7 @@ func cliExec(nodes map[string]ifaces.Node) engine.Action {
 			return out
 		},
 		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
-			return runCommand(ctx, nodes, step, p)
+			return runCommand(ctx, nodes, k, step, p)
 		},
 		Preflight: func(p engine.Params, pending map[string]bool) []error {
 			if pending["target"] {
@@ -101,7 +100,7 @@ func cliExcerpt(c *engine.CLIRecord) string {
 // so nothing reaches the run record unredacted, even when the run stops
 // partway; on other targets it is made by the command itself, as in
 // legacy execute steps.
-func runCommand(ctx context.Context, nodes map[string]ifaces.Node, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
+func runCommand(ctx context.Context, nodes map[string]ifaces.Node, k killer, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
 	command, err := p.String("command", "")
 	if err != nil {
 		return nil, err
@@ -134,7 +133,7 @@ func runCommand(ctx context.Context, nodes map[string]ifaces.Node, step engine.S
 	obs := &engine.Observation{Kind: "cli", CLI: &engine.CLIRecord{Command: command, Target: target}}
 
 	start := time.Now()
-	result, err := execute(ctx, node, full, timeout)
+	result, err := k.execute(ctx, node, full, timeout, target == LocalTarget)
 	obs.CLI.DurationMS = time.Since(start).Milliseconds()
 	if err == nil && files != nil {
 		err = files.capture.SetupError(result)
@@ -181,48 +180,4 @@ func buildCommand(command string, env map[string]string, workdir string) string 
 	}
 	b.WriteString(command)
 	return b.String()
-}
-
-// errTimeout is a command that outlived its timeout.
-var errTimeout = errors.New("timed out")
-
-// execute runs command on node, waiting until it ends, the timeout passes
-// or ctx is canceled. A command that is no longer waited for is not
-// killed: no node type can stop a command it has started yet.
-func execute(ctx context.Context, node ifaces.Node, command string, timeout time.Duration) (*execution.ExecutionResult, error) {
-	type outcome struct {
-		result *execution.ExecutionResult
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		// A panic here would end the process, as no one else can recover it
-		defer func() {
-			if p := recover(); p != nil {
-				done <- outcome{nil, fmt.Errorf("internal error running the command: %v", p)}
-			}
-		}()
-		r, err := node.Execute(command)
-		done <- outcome{r, err}
-	}()
-	var expired <-chan time.Time
-	if timeout > 0 {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		expired = timer.C
-	}
-	select {
-	case o := <-done:
-		if o.err != nil {
-			return nil, o.err
-		}
-		if o.result == nil {
-			return nil, errors.New("the node returned no result")
-		}
-		return o.result, nil
-	case <-expired:
-		return nil, fmt.Errorf("%w after %s; the command was not killed", errTimeout, timeout)
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w; the command was not killed", ctx.Err())
-	}
 }

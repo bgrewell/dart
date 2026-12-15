@@ -360,9 +360,7 @@ func recordRefused(s *runSetup, msg string) (*engine.RunResult, error) {
 		result.Steps = append(result.Steps, &engine.StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: engine.StepSkipped})
 	}
 	errs := []error{}
-	for _, d := range s.contributors {
-		errs = append(errs, s.rec.AddDefinition(d))
-	}
+	errs = append(errs, addDefinitions(s.rec, s.contributors)...)
 	s.rec.Event(engine.Event{Type: engine.EventRunStarted, Status: "running"})
 	d := int64(0)
 	s.rec.Event(engine.Event{Type: engine.EventRunFinished, Status: string(result.Status), DurationMS: &d, Message: msg})
@@ -435,12 +433,11 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 		finish(result, runrecord.Interrupted)
 	}()
 
-	for _, d := range s.contributors {
-		errs = append(errs, rec.AddDefinition(d))
-	}
+	errs = append(errs, addDefinitions(rec, s.contributors)...)
 	opts := []engine.ExecutorOption{
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),
+		engine.WithLogs(rec.StepLogs),
 		engine.OnEvent(rec.Event),
 		engine.OnStepFinished(func(sr *engine.StepResult) {
 			seen = append(seen, sr)
@@ -611,4 +608,28 @@ func buildMeta(version, rev, date string, readInfo func() (*debug.BuildInfo, boo
 		}
 	}
 	return b
+}
+
+// addDefinitions copies definitions into the record, with the scripts
+// their script steps run.
+func addDefinitions(rec *runrecord.Recorder, docs []*procedure.Document) []error {
+	var errs []error
+	for _, d := range docs {
+		errs = append(errs, rec.AddDefinition(d))
+		if d.Procedure == nil {
+			continue
+		}
+		for _, st := range d.Procedure.AllSteps() {
+			if st.Script == nil || st.Script.Run == "" {
+				continue
+			}
+			rel, err := procedure.ScriptPath(st.Script.Run)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, rec.AddScript(d.Path, rel, filepath.Join(filepath.Dir(d.Path), rel)))
+		}
+	}
+	return errs
 }

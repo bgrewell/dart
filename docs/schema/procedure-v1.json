@@ -276,6 +276,8 @@
         "session": { "type": "string" },
         "timeout": { "$ref": "#/$defs/duration" },
         "inputs": { "type": "object" },
+        "retries": { "type": "integer", "minimum": 0 },
+        "retry_delay": { "$ref": "#/$defs/duration" },
         "idempotent": { "type": "boolean" },
         "mutates": { "type": "boolean" },
         "destructive": { "type": "boolean" }

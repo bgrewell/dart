@@ -4,10 +4,14 @@ package engine
 // and the JSON document the action produced, if any, which assertions and
 // step outputs query with JSONPath.
 type Observation struct {
-	// Kind names the record: "cli" or "http".
-	Kind string      `json:"kind"`
-	CLI  *CLIRecord  `json:"cli,omitempty"`
-	HTTP *HTTPRecord `json:"http,omitempty"`
+	// Kind names the record: "cli", "http" or "script".
+	Kind   string        `json:"kind"`
+	CLI    *CLIRecord    `json:"cli,omitempty"`
+	HTTP   *HTTPRecord   `json:"http,omitempty"`
+	Script *ScriptRecord `json:"script,omitempty"`
+	// Claim is the outcome a script reported, if any: a claim the
+	// outcome's assertions must back up.
+	Claim string `json:"claimed_outcome,omitempty"`
 	// Document is the decoded JSON document, valid when HasDocument is
 	// set; null is a valid document.
 	Document    any  `json:"document,omitempty"`
@@ -27,6 +31,31 @@ type CLIRecord struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
+// ScriptRecord is what a script step did.
+type ScriptRecord struct {
+	// Run is the script as the definition names it.
+	Run        string `json:"run"`
+	Target     string `json:"target"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMS int64  `json:"duration_ms"`
+	// StderrLog is where the record keeps what the script wrote on
+	// stderr, every attempt's.
+	StderrLog string `json:"stderr_log,omitempty"`
+	// Attempts are the tries, in order; there is more than one only when
+	// the script was retried. The step's result carries them.
+	Attempts []Attempt `json:"-"`
+}
+
+// Attempt is one try of a script.
+type Attempt struct {
+	Attempt int `json:"attempt"`
+	// ExitCode is nil when the script did not exit, such as when it timed
+	// out.
+	ExitCode   *int   `json:"exit_code"`
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
 // HTTPRecord is an HTTP exchange.
 type HTTPRecord struct {
 	Method     string            `json:"method"`
@@ -42,7 +71,16 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 	if o == nil {
 		return nil
 	}
-	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document), CaptureMissed: r.String(o.CaptureMissed)}
+	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document), CaptureMissed: r.String(o.CaptureMissed), Claim: r.String(o.Claim)}
+	if o.Script != nil {
+		sc := *o.Script
+		sc.Attempts = make([]Attempt, len(o.Script.Attempts))
+		for i, a := range o.Script.Attempts {
+			a.Error = r.String(a.Error)
+			sc.Attempts[i] = a
+		}
+		out.Script = &sc
+	}
 	if o.CLI != nil {
 		c := *o.CLI
 		c.Command, c.Stdout, c.Stderr = r.String(c.Command), r.String(c.Stdout), r.String(c.Stderr)
