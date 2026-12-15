@@ -271,6 +271,9 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		if prep.recordErr != nil {
 			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", prep.recordErr)
 		}
+		if prep.infra {
+			return exitcode.Infrastructure
+		}
 		return exitcode.Usage
 	}
 
@@ -407,7 +410,11 @@ type preparedRun struct {
 	dirErr error
 	// refusal is pre-flight's report of why the run cannot start; the
 	// refused run is recorded, with result
-	refusal   string
+	refusal string
+	// infra is set when the refusal is the browser helper's alone: Node
+	// or Playwright missing or too old, which no fix to the definition
+	// or its inputs mends
+	infra     bool
 	result    *engine.RunResult
 	recordErr error
 }
@@ -447,10 +454,25 @@ func prepareRun(req runRequest) preparedRun {
 		}
 	}
 	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser}
-	if err := errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
-		msg := req.redactor.String(err.Error())
+	err = errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver))
+	// A run that uses a browser starts its helper now, so that a missing
+	// Node or Playwright refuses it before anything runs; the helper then
+	// serves the run. Browsers launch when a session opens
+	var browserErr error
+	if req.browser != nil {
+		req.browser.begin(filepath.Dir(req.doc.Path))
+		if engine.UsesBrowser(proc, req.reg) {
+			browserErr = req.browser.start()
+		}
+	}
+	if err != nil || browserErr != nil {
+		msg := req.redactor.String(errors.Join(err, browserErr).Error())
+		var endErr error
+		if req.browser != nil {
+			setup.meta.Drivers, endErr = req.browser.end(rec)
+		}
 		result, recordErr := recordRefused(setup, msg)
-		return preparedRun{setup: setup, refusal: msg, result: result, recordErr: recordErr}
+		return preparedRun{setup: setup, refusal: msg, infra: err == nil, result: result, recordErr: errors.Join(redactedErr(req.redactor, endErr), recordErr)}
 	}
 	return preparedRun{setup: setup}
 }
@@ -561,9 +583,6 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	}()
 
 	errs = append(errs, addDefinitions(rec, s.contributors)...)
-	if s.browser != nil {
-		s.browser.begin(filepath.Dir(s.doc.Path))
-	}
 	opts := []engine.ExecutorOption{
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),

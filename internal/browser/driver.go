@@ -211,6 +211,13 @@ func (d *Driver) Close(ctx context.Context) error {
 	return d.proc.shutdown(ctx)
 }
 
+// Start starts the helper and checks its hello, as the first call would:
+// that Node runs, that Playwright is found and that its version will do.
+// It launches no browser. Calls after the first return its error.
+func (d *Driver) Start(ctx context.Context) error {
+	return d.start(ctx)
+}
+
 // start starts the helper and checks its hello, once.
 func (d *Driver) start(ctx context.Context) error {
 	d.startOnce.Do(func() { d.startErr = d.launch(ctx) })

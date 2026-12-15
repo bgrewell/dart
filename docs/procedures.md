@@ -265,7 +265,7 @@ Encode such a secret before it goes into a URL, or send it in a header.
 |---|---|
 | `0` | Every step passed, and the run ended with the expected outcome. |
 | `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
-| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
+| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. A run pre-flight refused only because its browser helper could not start (no Node, or no Playwright that will do) exits `5` instead, as nothing in the definition or its inputs is wrong; nothing ran either. |
 | `3` | `unclassified`: a decision point where nothing passed, or a script's claim or a manual step's answer reached an outcome whose assertions did not pass. |
 | `4` | `incomplete`: a manual step was blocked, because nobody could answer or no answer came in time. |
 | `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the environment could not be set up; the run was interrupted (Ctrl-C); or the run record could not be created or written. A run that would otherwise exit `0` exits `5` when its environment could not be cleaned up; a run that already failed keeps its code, and the cleanup failure is reported with it. |
@@ -1657,14 +1657,18 @@ DART looks for Playwright (the `playwright` package, or
 `playwright-core`) in `DART_PLAYWRIGHT_DIR`'s `node_modules`, then as
 Node would from the procedure's directory and from the working
 directory, so a project that already has Playwright needs no setting.
-Without it, a browser step fails with exit `5`: `browser steps need Node
-and Playwright: install with npm i playwright and npx playwright install
-chromium, or set DART_PLAYWRIGHT_DIR`.
+Without it, a run with a browser step is refused in pre-flight, before
+its first step, with exit `5`: `browser steps need Node and Playwright:
+install with npm i playwright and npx playwright install chromium, or
+set DART_PLAYWRIGHT_DIR`. A Node or Playwright too old is refused the
+same way.
 
 **Nothing else needs Node.** `dart validate` checks browser steps without
-it, and a run with no browser step never starts it. A run starts one
-helper, when a step first needs a browser, which holds all its browser
-sessions, and stops it when the run ends, with every browser it started:
+it, and a run with no browser step never starts it. A run with one, a
+browser session or a `playwright:` script, starts one helper in
+pre-flight, which checks Node and finds Playwright and its version; in
+`dart test`, each such case's pre-flight does. The helper holds all the
+run's browser sessions, launching a browser when a session opens, and stops it when the run ends, with every browser it started:
 on Ctrl-C and timeouts too, as it stops [scripts](#timeouts-and-killing),
 with `SIGTERM`, then `SIGKILL`. In an air-gapped site, install Playwright
 and its browsers from a local mirror (`PLAYWRIGHT_BROWSERS_PATH` says

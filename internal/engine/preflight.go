@@ -147,6 +147,33 @@ func usedSessions(proc *procedure.Procedure) map[string]bool {
 	return used
 }
 
+// UsesBrowser reports whether a run of proc needs the browser helper: a
+// step or assertion uses a browser session, or a step runs a playwright:
+// script.
+func UsesBrowser(proc *procedure.Procedure, reg *Registry) bool {
+	for _, s := range proc.AllSteps() {
+		if s.Script != nil && s.Script.Playwright != "" {
+			return true
+		}
+	}
+	used := usedSessions(proc)
+	browserSessions(proc, reg, used)
+	declared := map[string]string{}
+	for _, s := range proc.Sessions {
+		declared[s.Name] = s.Type
+	}
+	for name := range used {
+		kind, ok := declared[name]
+		if !ok {
+			kind = procedure.DefaultSessions[name]
+		}
+		if kind == procedure.SessionTypeBrowser {
+			return true
+		}
+	}
+	return false
+}
+
 // browserSessions adds to used the sessions browser calls use beyond
 // those usedSessions finds: the session an assertion names, and the
 // default browser session for a browser action or assertion that names

@@ -82,6 +82,16 @@ func (h *browserHost) begin(procDir string) {
 	h.d = browser.New(browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, SearchDirs: dirs, Log: h.log, Env: h.environ})
 }
 
+// start starts the run's helper and checks its hello, for pre-flight;
+// begin must have given the run its driver.
+func (h *browserHost) start() error {
+	d := h.driver()
+	if d == nil {
+		return errors.New("browser sessions are not available here")
+	}
+	return d.Start(context.Background())
+}
+
 // end stops the run's helper, when it started, after the run's sessions
 // have closed; it stores the helper's log in rec and returns the driver
 // for the manifest.

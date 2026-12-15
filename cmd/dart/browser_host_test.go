@@ -26,7 +26,8 @@ func TestRunWithoutBrowserNeverStartsNode(t *testing.T) {
 	}
 }
 
-// A browser step that cannot find Node fails, saying how to set it up.
+// A run with a browser step that cannot find Node is refused in
+// pre-flight, saying how to set it up, and nothing runs.
 func TestRunBrowserWithoutNode(t *testing.T) {
 	dir := t.TempDir()
 	p := writeFile(t, dir, "p.yaml", procHead+`steps:
@@ -36,8 +37,9 @@ func TestRunBrowserWithoutNode(t *testing.T) {
 	env := runTestEnv(map[string]string{"DART_NODE": filepath.Join(dir, "no-node")})
 	code, stdout, stderr := runCLI(t, env, p, "--artifacts-dir", run)
 	assert.Equal(t, 5, code, stdout+stderr)
-	assert.Contains(t, stdout, `opening session "browser": running `+filepath.Join(dir, "no-node")+" --version")
-	assert.Contains(t, stdout, "browser steps need Node and Playwright")
+	assert.Contains(t, stderr, `running `+filepath.Join(dir, "no-node")+" --version")
+	assert.Contains(t, stderr, "browser steps need Node and Playwright")
+	assert.Contains(t, stderr, "nothing ran")
 	m, _ := checkRecord(t, run)
 	assert.Empty(t, m.Drivers, "the helper never answered")
 }
