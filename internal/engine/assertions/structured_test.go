@@ -90,20 +90,20 @@ func TestStructuredAssertions(t *testing.T) {
 		{name: "does not exist", assertion: "json.exists", obs: obs, params: engine.Params{"path": "$.nope", "value": false}, passed: true, expected: "no match of $.nope"},
 		{name: "does not exist fails", assertion: "json.exists", obs: obs, params: engine.Params{"path": "$.total", "value": false}},
 		// json.type
-		{name: "type number", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[*].id", "type": "number"}, passed: true, actual: "2 matches: number"},
-		{name: "type string", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.id", "type": "string"}, passed: true, actual: "a string"},
-		{name: "type array", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items", "type": "array"}, passed: true},
-		{name: "type object", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[0]", "type": "object"}, passed: true},
-		{name: "type boolean", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.ok", "type": "boolean"}, passed: true},
-		{name: "type null", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.next", "type": "null"}, passed: true},
-		{name: "type mismatch", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[*]", "type": "array"}, actual: "2 matches: object"},
-		{name: "type of nothing", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.nope", "type": "null"}, actual: "no matches"},
-		{name: "type unknown", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.id", "type": "integer"}, err: `type "integer" is not one of`},
+		{name: "type number", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[*].id", "is": "number"}, passed: true, actual: "2 matches: number"},
+		{name: "type string", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.id", "is": "string"}, passed: true, actual: "a string"},
+		{name: "type array", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items", "is": "array"}, passed: true},
+		{name: "type object", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[0]", "is": "object"}, passed: true},
+		{name: "type boolean", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.ok", "is": "boolean"}, passed: true},
+		{name: "type null", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.next", "is": "null"}, passed: true},
+		{name: "type mismatch", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.items[*]", "is": "array"}, actual: "2 matches: object"},
+		{name: "type of nothing", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.nope", "is": "null"}, actual: "no matches"},
+		{name: "type unknown", assertion: "json.type", obs: obs, params: engine.Params{"path": "$.id", "is": "integer"}, err: `type "integer" is not one of`},
 		// from: response
 		{name: "from response status", assertion: "json.equals", obs: obs, params: engine.Params{"path": "$.status", "value": 201, "from": "response"}, passed: true},
 		{name: "from response header", assertion: "json.matches", obs: obs, params: engine.Params{"path": "$.headers.Location", "pattern": `/\d+$`, "from": "response"}, passed: true},
 		{name: "from response body", assertion: "json.count", obs: obs, params: engine.Params{"path": "$.body.items[*]", "equals": 2, "from": "response"}, passed: true},
-		{name: "from response text body", assertion: "json.type", obs: text, params: engine.Params{"path": "$.body", "type": "string", "from": "response"}, passed: true},
+		{name: "from response text body", assertion: "json.type", obs: text, params: engine.Params{"path": "$.body", "is": "string", "from": "response"}, passed: true},
 		{name: "from response on a cli result", assertion: "json.exists", obs: cli, params: engine.Params{"path": "$.status", "from": "response"}, err: "json.exists with from: response reads the response of an http.request step"},
 		{name: "from something else", assertion: "json.exists", obs: obs, params: engine.Params{"path": "$.a", "from": "reply"}, err: `from "reply" must be response`},
 		{name: "a cli document", assertion: "json.equals", obs: cli, params: engine.Params{"path": "$.a", "value": 1}, passed: true},
@@ -149,7 +149,7 @@ func TestStructuredAssertionChecks(t *testing.T) {
 		{"json.count", map[string]any{"path": "$.a", "min": 3, "max": 1}, "min 3 is more than max 1"},
 		{"json.count", map[string]any{"path": "a", "equals": 1}, "path"},
 		{"json.matches", map[string]any{"path": "$.a", "pattern": "("}, "is not a valid regular expression"},
-		{"json.type", map[string]any{"path": "$.a", "type": "int"}, `type "int" is not one of string, number, boolean, object, array, null`},
+		{"json.type", map[string]any{"path": "$.a", "is": "int"}, `type "int" is not one of string, number, boolean, object, array, null`},
 		{"json.exists", map[string]any{"path": "$.a", "from": "reply"}, `from "reply" must be response`},
 		{"json.equals", map[string]any{"path": "$.a"}, "missing parameter value"},
 	}
@@ -169,7 +169,7 @@ func TestStructuredAssertionChecks(t *testing.T) {
 		{"http.header", map[string]any{"name": "X", "equals": "{{input.v}}"}},
 		{"json.count", map[string]any{"path": "$.a", "min": 1, "max": 1}},
 		{"json.exists", map[string]any{"path": "$.a", "from": "response"}},
-		{"json.type", map[string]any{"path": "$.a", "type": "{{input.t}}"}},
+		{"json.type", map[string]any{"path": "$.a", "is": "{{input.t}}"}},
 	} {
 		check, _ := reg.Assertion(ok.assertion)
 		assert.Empty(t, check(ok.params), "%s %v", ok.assertion, ok.params)

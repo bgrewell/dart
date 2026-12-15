@@ -388,18 +388,19 @@ func jsonExists() engine.Assertion {
 var jsonTypes = []string{"string", "number", "boolean", "object", "array", "null"}
 
 // jsonType is json.type: path matches at least one value, and every
-// value it matches is of the type.
+// value it matches is of the JSON type its parameter is names. The
+// parameter cannot be called type, the key that names the assertion.
 func jsonType() engine.Assertion {
 	return engine.Assertion{
 		Name:        "json.type",
-		Description: "Path matches at least one value, and every match is of type: string, number, boolean, object, array or null.",
-		Params:      []engine.Param{pathParam, {Name: "type", Type: engine.ParamString, Required: true, Description: "string, number, boolean, object, array or null."}, fromParam},
+		Description: "Path matches at least one value, and every match is of the JSON type is names: string, number, boolean, object, array or null.",
+		Params:      []engine.Param{pathParam, {Name: "is", Type: engine.ParamString, Required: true, Description: "The JSON type: string, number, boolean, object, array or null. (It is not called type, which names the assertion.)"}, fromParam},
 		Check: func(p engine.Params) []engine.Problem {
 			if probs := checkFrom(p); probs != nil {
 				return probs
 			}
-			if t, ok := p["type"].(string); ok && !contains(jsonTypes, t) {
-				return []engine.Problem{{Param: "type", Message: fmt.Sprintf("type %q is not one of %s", t, strings.Join(jsonTypes, ", "))}}
+			if t, ok := p["is"].(string); ok && !contains(jsonTypes, t) {
+				return []engine.Problem{{Param: "is", Message: fmt.Sprintf("type %q is not one of %s", t, strings.Join(jsonTypes, ", "))}}
 			}
 			return nil
 		},
@@ -408,7 +409,7 @@ func jsonType() engine.Assertion {
 			if !ok {
 				return v
 			}
-			want, err := p.String("type", "")
+			want, err := p.String("is", "")
 			if err != nil {
 				return engine.Verdict{Err: err}
 			}
