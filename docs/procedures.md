@@ -1798,8 +1798,17 @@ Browser steps need, on the machine DART runs on:
   with Playwright 1.65.x; a newer one is used, with a note in the
   helper's log, and an older one is refused, naming the minimum.
 
-Playwright is not part of DART. Install it in a directory of its own and
-point `DART_PLAYWRIGHT_DIR` at it:
+Playwright is not part of DART. `dart browser install` installs it, and
+its browsers, in a directory DART looks in by itself:
+
+```sh
+dart browser install                   # Playwright 1.65.2 and Chromium
+dart browser check                     # what a browser step would use
+```
+
+A project that already has Playwright needs nothing: DART finds it as
+Node would. Or install it in a directory of your own and point
+`DART_PLAYWRIGHT_DIR` at it:
 
 ```sh
 mkdir -p ~/dart-playwright && cd ~/dart-playwright
@@ -1809,28 +1818,175 @@ export DART_PLAYWRIGHT_DIR=~/dart-playwright
 ```
 
 DART looks for Playwright (the `playwright` package, or
-`playwright-core`) in `DART_PLAYWRIGHT_DIR`'s `node_modules`, then as
-Node would from the procedure's directory and from the working
-directory, so a project that already has Playwright needs no setting.
-Without it, a run with a browser step is refused in pre-flight, before
-its first step, with exit `5`: `browser steps need Node and Playwright:
-install with npm i playwright and npx playwright install chromium, or
-set DART_PLAYWRIGHT_DIR`. A Node or Playwright too old is refused the
-same way.
+`playwright-core`) in `node_modules`, in this order, and uses the first
+it finds:
+
+1. `DART_PLAYWRIGHT_DIR`.
+2. `DART_BROWSER_DIR`: a directory `dart browser install --dir` made.
+3. The default directory `dart browser install` installs in:
+   `dart/browser` in the user's cache directory, which is
+   `$XDG_CACHE_HOME/dart/browser`, or `~/.cache/dart/browser`, on Linux;
+   `~/Library/Caches/dart/browser` on macOS; and
+   `%LocalAppData%\dart\browser` on Windows. It is looked in only when it
+   exists.
+4. As Node would, from the procedure's directory and from the working
+   directory.
+
+Without `DART_BROWSER_DIR` or the default directory, the order is what it
+always was. When the directory it uses is one `dart browser install`
+made (it has a `dart-browser.json`), the browsers come from its
+`browsers` directory, and Node from its `node` directory when it has
+one, unless `DART_NODE` names another. Without Playwright, a run with a
+browser step is refused in pre-flight, before its first step, with exit
+`5`: `browser steps need Node and Playwright: install with npm i
+playwright and npx playwright install chromium, or set
+DART_PLAYWRIGHT_DIR`. A Node or Playwright too old is refused the same
+way.
 
 **Nothing else needs Node.** `dart validate` checks browser steps without
 it, and a run with no browser step never starts it. A run with one, a
 browser session or a `playwright:` script, starts one helper in
 pre-flight, which checks Node and finds Playwright and its version; in
 `dart test`, each such case's pre-flight does. The helper holds all the
-run's browser sessions, launching a browser when a session opens, and stops it when the run ends, with every browser it started:
+run's browser sessions, launching a browser when a session opens, and
+stops it when the run ends, with every browser it started:
 on Ctrl-C and timeouts too, as it stops [scripts](#timeouts-and-killing),
-with `SIGTERM`, then `SIGKILL`. In an air-gapped site, install Playwright
-and its browsers from a local mirror (`PLAYWRIGHT_BROWSERS_PATH` says
-where the browsers are), or run them elsewhere and `connect` to them.
+with `SIGTERM`, then `SIGKILL`. Without the internet, copy a [browser
+directory](#air-gapped-sites) in, or [run the browsers
+elsewhere](#a-browser-server-elsewhere) and `connect` to them.
 
 [Playwright scripts](#playwright-scripts) in TypeScript need Node 22.6
 or later; JavaScript ones, and every other browser step, need Node 20.
+
+### `dart browser install` and `dart browser check`
+
+```text
+dart browser install [--dir D] [--engine chromium,firefox,webkit] [--playwright V] [--node V]
+dart browser check [--json]
+```
+
+`dart browser install` makes a browser directory:
+
+| Flag | Meaning |
+|---|---|
+| `--dir D` | Where. Default: the default directory above, which DART looks in by itself. Another needs `DART_BROWSER_DIR` set to it. |
+| `--engine E` | The engines: comma-separated, or the flag repeated. Default `chromium`. |
+| `--playwright V` | The Playwright version, exactly: `1.65.0` or later. Default `1.65.2`, the one DART is tested with. |
+| `--node V` | Download Node too: `22.12.0`, or `22` for the latest 22.x. Without it, the host's `node` and `npm` install, and the host's `node` runs the helper. |
+
+It installs `playwright@V` with npm into `D/node_modules`, then the
+engines' browsers with Playwright's own installer into `D/browsers`,
+and writes `D/dart-browser.json`: the Playwright version, the engines,
+the Node version when it brought Node, DART's version and when. It
+needs the network while it installs: the npm registry (or the mirror npm
+is configured for), Playwright's browser downloads (or
+`PLAYWRIGHT_DOWNLOAD_HOST`), and for `--node`, nodejs.org.
+
+`--node` downloads the official build for this operating system and
+architecture from `https://nodejs.org/dist`, and checks its SHA-256
+against that release's `SHASUMS256.txt`, refusing it when they differ.
+That is HTTPS and a checksum, both from nodejs.org: the signature on
+`SHASUMS256.txt` is not checked. Where that matters, verify Node
+yourself and run without `--node`.
+
+Run again with the same versions, it changes nothing, and says `up to
+date`; another engine installs that engine alone; another Playwright
+version replaces Playwright and its browsers; another `--node` version
+replaces the directory's Node. What is new is installed into a staging
+directory beside `D`, `.<name of D>-staging-*`, and moved into `D` only
+once all of it has succeeded, `dart-browser.json` last: when an install
+fails or is interrupted (Ctrl-C), `D` is as it was, and the staging
+directory is removed. It exits `0` when done, `2` for a flag it refuses,
+such as a Playwright older than `1.65.0`, before it downloads anything,
+and `5` when it can't install: no `npm` or `node` (give `--node` to
+bring them), or a download that failed.
+
+`dart browser check` says what a browser step run from here would use,
+looking where `dart run` does: Node, its version and where it came from
+(`DART_NODE`, the browser directory, or `PATH`), Playwright, its
+version, directory and which of the places above it came from, and each
+engine's browser, installed or missing:
+
+```text
+node:        /opt/dart-browser/node/bin/node 22.12.0 (from bundle)
+playwright:  playwright 1.65.2 in /opt/dart-browser/node_modules/playwright (from env, DART_BROWSER_DIR)
+bundle:      /opt/dart-browser
+browsers:    /opt/dart-browser/browsers
+  chromium   installed  /opt/dart-browser/browsers/chromium-1255/chrome-linux64/chrome
+  firefox    missing
+  webkit     missing
+browser steps can run
+```
+
+It exits `0` when browser steps can run, with at least one engine
+installed, and `5` when they can't, with what to do. `--json` prints
+the same as JSON: `usable`, `node`, `playwright` (with `source`: `env`,
+`managed` or `node-resolution`, and `env_var`), `bundle`,
+`browsers_path`, `engines`, `error` and `hints`. It doesn't check that a
+session's `connect` server is reachable.
+
+### Air-gapped sites
+
+Air-gapped means no internet, not no network. Either copy a browser
+directory in, or [run the browsers elsewhere](#a-browser-server-elsewhere).
+
+To copy one in, install it on a machine with the internet and **the
+same operating system and architecture** as the machine DART runs on
+(Linux x64 for Linux x64: browsers and Node are native code), with Node
+in it:
+
+```sh
+dart browser install --dir ./dart-browser --node 22 --engine chromium
+tar czf dart-browser.tar.gz dart-browser
+```
+
+Copy `dart-browser.tar.gz` across, then:
+
+```sh
+tar xzf dart-browser.tar.gz -C /opt
+export DART_BROWSER_DIR=/opt/dart-browser
+dart browser check
+```
+
+What doesn't travel in it: the system libraries the browsers need. On
+Linux, those are the distribution's packages, which `npx playwright
+install-deps chromium` installs, with the distribution's package
+manager, from its mirror: install them on the target from your local
+package mirror, as for any package. `dart browser check` finds a
+browser that is present, not one that can start: run a procedure, or
+the example, to see it start.
+
+### A browser server elsewhere
+
+A session with `connect` runs its browser on a Playwright browser
+server, and launches nothing here. Start one on a host that has the
+browsers, with the same Playwright version as DART's helper uses:
+
+```sh
+npx playwright run-server --port 3000 --host 0.0.0.0
+```
+
+or `launchServer` from a script of your own. Then, in the procedure:
+
+```yaml
+sessions:
+  ui:
+    type: browser
+    connect: ws://browsers.lab:3000/
+```
+
+With `connect`, the machine DART runs on still needs Node and the
+Playwright package, as above, but no browsers. The client and the server
+must run the same Playwright version: when they don't, the session
+fails to open, saying so, `the browser server at ws://browsers.lab:3000/
+runs Playwright 1.64, but DART's browser helper uses Playwright 1.65`.
+`dart browser check` says which version DART uses.
+
+**The browser server has no authentication.** Anyone who can reach its
+port can drive browsers on that host, and through them, what that host
+can reach. Bind it to a trusted network only (`--host` names the
+address it listens on: `127.0.0.1` for this machine alone), or put it
+behind something that authenticates, as `wss://`.
 
 ### Browser sessions
 
@@ -1996,7 +2152,12 @@ failed step is often the one that matters, and taking it before the
 assertions would show the page before it had settled. A step can take a
 screenshot of a page whatever its action: an `http.request` step can
 take the browser's page after changing what it shows. A session no step
-has used has no page, and is not opened for a screenshot.
+has used has no page, and is not opened for a screenshot. Without
+`session`, the screenshot is of the step's own browser session, the one
+its browser action or `playwright:` script names, or the default one;
+when that session failed to open, the step has failed, and the
+screenshot is a warning on it (`session ui has no page: it failed to
+open`): no other session's page stands in for it.
 
 A screenshot that cannot be taken makes a step that passed an error:
 evidence asked for must not go missing unseen. On a step that had failed
@@ -2110,7 +2271,9 @@ is not.
   `session.opened` and `session.closed` events.
 - `drivers` in `manifest.json`: Playwright's version and package, the
   Node it ran on, the helper's protocol and digest, and each browser
-  engine and version the run's sessions used.
+  engine and version the run's sessions used, and `source`: where DART
+  found Playwright, `env` (`DART_PLAYWRIGHT_DIR` or `DART_BROWSER_DIR`),
+  `managed` (the default browser directory) or `node-resolution`.
 - `logs/browser-helper.log`: the helper's log, redacted. It names each
   operation and how long it took, never the values sent: what a step
   fills in is not logged.

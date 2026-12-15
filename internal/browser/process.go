@@ -42,6 +42,13 @@ type process struct {
 	stopOnce sync.Once
 	stopErr  error
 
+	// goneWait is how long stop waits for the processes it swept to be
+	// gone; removeTries and removeBackoff how often, and how far apart,
+	// shutdown tries to remove the helper's directory.
+	goneWait      time.Duration
+	removeTries   int
+	removeBackoff time.Duration
+
 	// onAnswers is set once an answer has come on the answers pipe:
 	// from then on, what the helper writes on stdout is logged, not read
 	// as answers, as the scripts it runs can write there.
@@ -68,7 +75,8 @@ type wireAnswer struct {
 // on stdout otherwise.
 func startProcess(cmd *exec.Cmd, dir string, log io.Writer, grace time.Duration) (*process, error) {
 	p := &process{cmd: cmd, dir: dir, log: log, tail: &lastLines{}, grace: grace,
-		pending: map[int64]chan answer{}, dead: make(chan struct{})}
+		pending: map[int64]chan answer{}, dead: make(chan struct{}),
+		goneWait: 5 * time.Second, removeTries: 5, removeBackoff: 50 * time.Millisecond}
 	if p.log == nil {
 		p.log = io.Discard
 	}
@@ -257,23 +265,52 @@ func (p *process) shutdown(ctx context.Context) error {
 	if strings.HasPrefix(msg, "stopping the browser helper failed") {
 		errs = append(errs, errors.New(msg))
 	}
-	if err := os.RemoveAll(p.dir); err != nil {
-		errs = append(errs, fmt.Errorf("removing the browser helper's directory: %w", err))
+	if err := removeDir(p.dir, p.removeTries, p.removeBackoff); err != nil {
+		// A directory left in TMPDIR is untidy, not a reason to fail
+		p.logf("could not remove the browser helper's directory: %v", err)
 	}
 	return errors.Join(errs...)
+}
+
+// removeDir removes dir, trying again, tries times in all, each wait
+// twice the last, from backoff: a browser that is dying can still be
+// writing its profile there, so that RemoveAll finds a directory not
+// empty.
+func removeDir(dir string, tries int, backoff time.Duration) error {
+	var err error
+	for i := 0; i < tries; i++ {
+		if i > 0 {
+			time.Sleep(backoff << (i - 1))
+		}
+		if err = os.RemoveAll(dir); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// waitGone waits for the processes pids to be gone, for at most wait.
+func waitGone(pids []int, wait time.Duration) {
+	deadline := time.Now().Add(wait)
+	for _, pid := range pids {
+		for alive(pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }
 
 // stop ends the helper, once: SIGTERM to its process group, then
 // SIGKILL to the group after the grace period, then to any process left
 // that runs from the helper's directory, as a browser Playwright started
-// in a group of its own can. It says what it did.
+// in a group of its own can, waiting for those to be gone. It says what
+// it did.
 func (p *process) stop() string {
 	p.stopOnce.Do(func() {
 		_ = p.stdin.Close() // the helper ends when its input does, too
 		select {
 		case <-p.dead:
 			p.stopErr = nil
-			sweep(p.dir)
+			waitGone(sweep(p.dir), p.goneWait)
 			return
 		default:
 		}
@@ -288,7 +325,7 @@ func (p *process) stop() string {
 				p.stopErr = errors.New("stopping the browser helper failed: it is still running after SIGKILL")
 			}
 		}
-		sweep(p.dir)
+		waitGone(sweep(p.dir), p.goneWait)
 	})
 	if p.stopErr != nil {
 		return p.stopErr.Error()

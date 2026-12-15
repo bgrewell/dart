@@ -31,14 +31,16 @@ func signalGroup(cmd *exec.Cmd, kill bool) {
 
 // sweep kills any process left whose command line names dir, the
 // helper's own directory: Playwright starts a browser in a process group
-// of its own, with its profile under TMPDIR, which is dir. It needs
-// /proc, so it does nothing where there is none.
-func sweep(dir string) {
+// of its own, with its profile under TMPDIR, which is dir. It returns the
+// processes it killed. It needs /proc, so it does nothing where there is
+// none.
+func sweep(dir string) []int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return
+		return nil
 	}
 	self := os.Getpid()
+	var killed []int
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == self {
@@ -48,8 +50,31 @@ func sweep(dir string) {
 		if err != nil || !strings.Contains(string(data), dir) {
 			continue
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL) // it may have ended meanwhile
+		if syscall.Kill(pid, syscall.SIGKILL) == nil { // it may have ended meanwhile
+			killed = append(killed, pid)
+		}
 	}
+	return killed
+}
+
+// alive reports whether the process pid still runs: it is in /proc, and
+// not a zombie, which writes nothing more. Without /proc, it says no.
+func alive(pid int) bool {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+	// The state follows the command name, which is in parentheses and
+	// may hold any character
+	i := strings.LastIndexByte(string(data), ')')
+	if i < 0 || i+2 >= len(data) {
+		return false
+	}
+	switch data[i+2] {
+	case 'Z', 'X', 'x':
+		return false
+	}
+	return true
 }
 
 // answersPipe gives the helper a pipe of its own for its answers, as fd

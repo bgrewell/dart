@@ -16,6 +16,8 @@ func lookupSubcommand(name string) (subcommand, bool) {
 		return runRun, true
 	case "test":
 		return runTest, true
+	case "browser":
+		return runBrowser, true
 	}
 	return nil, false
 }

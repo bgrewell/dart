@@ -28,7 +28,10 @@ const helperLogName = "browser-helper"
 // starts the helper only if a step needs a browser.
 type browserHost struct {
 	node, playwrightDir string
-	environ             []string
+	// browserDir is DART_BROWSER_DIR; managedDir the directory dart
+	// browser install fills by default, "" when it does not exist.
+	browserDir, managedDir string
+	environ                []string
 
 	mu  sync.Mutex
 	d   *browser.Driver
@@ -55,9 +58,32 @@ func newBrowserHost(env runEnv) *browserHost {
 	if env.lookupEnv != nil {
 		h.node, _ = env.lookupEnv("DART_NODE")
 		h.playwrightDir, _ = env.lookupEnv("DART_PLAYWRIGHT_DIR")
+		h.browserDir, _ = env.lookupEnv("DART_BROWSER_DIR")
 	}
-	h.nodeVersion = func() (string, error) { return browser.NodeVersion(context.Background(), h.node) }
+	if env.managedDir != nil {
+		h.managedDir = existingDir(env.managedDir())
+	}
+	h.nodeVersion = func() (string, error) {
+		return browser.NodeVersion(context.Background(), h.options(nil).Resolve().Node)
+	}
 	return h
+}
+
+// existingDir is dir, when it is a directory, else "".
+func existingDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
+// options are the driver's options, with search dirs dirs.
+func (h *browserHost) options(dirs []string) browser.Options {
+	return browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, BrowserDir: h.browserDir, ManagedDir: h.managedDir,
+		SearchDirs: dirs, Env: h.environ, NodeArgs: h.nodeArgs}
 }
 
 // PrepareTypeScript implements actions.TypeScriptPreparer: pre-flight
@@ -125,7 +151,9 @@ func (h *browserHost) begin(procDir string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.log, h.console, h.network, h.traces = &capLog{}, &capLog{jsonl: true}, &capLog{jsonl: true}, nil
-	h.d = browser.New(browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, SearchDirs: dirs, Log: h.log, Env: h.environ, NodeArgs: h.nodeArgs})
+	opts := h.options(dirs)
+	opts.Log = h.log
+	h.d = browser.New(opts)
 }
 
 // start starts the run's helper and checks its hello, for pre-flight;
@@ -172,7 +200,7 @@ func (h *browserHost) end(rec *runrecord.Recorder) ([]runrecord.ManifestDriver, 
 	if p == nil {
 		return nil, errors.Join(errs...)
 	}
-	md := runrecord.ManifestDriver{Name: p.Name, Version: p.Version, Package: p.Package, Runtime: "node " + p.Node, Protocol: p.Protocol, Helper: p.Helper}
+	md := runrecord.ManifestDriver{Name: p.Name, Version: p.Version, Package: p.Package, Runtime: "node " + p.Node, Protocol: p.Protocol, Helper: p.Helper, Source: p.Source}
 	for _, b := range p.Browsers {
 		md.Browsers = append(md.Browsers, runrecord.ManifestEngine{Engine: b.Engine, Version: b.Version})
 	}

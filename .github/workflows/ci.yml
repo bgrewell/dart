@@ -83,9 +83,12 @@ jobs:
             --expect-outcome name-taken --artifacts-dir poc-artifacts/http-assertions-again
 
       # Phase 2 browser: Node and Playwright, which DART needs only for
-      # browser steps, with Playwright pinned to the version DART is tested
-      # with. DART_BROWSER_TESTS=require fails the browser tests, rather
-      # than skipping them, should the setup be missing.
+      # browser steps. dart browser install puts Playwright, pinned to the
+      # version DART is tested with, and Chromium in a directory of their
+      # own, which DART_BROWSER_DIR points the runs at; the system libraries
+      # the browsers need come from the distribution's packages.
+      # DART_BROWSER_TESTS=require fails the browser tests, rather than
+      # skipping them, should the setup be missing.
       - name: Setup Node
         if: ${{ !cancelled() }}
         uses: actions/setup-node@v7
@@ -95,19 +98,20 @@ jobs:
       - name: Install Playwright
         if: ${{ !cancelled() }}
         run: |
-          dir="$RUNNER_TEMP/playwright"
-          mkdir -p "$dir"
-          cd "$dir"
-          npm init -y >/dev/null
-          npm i --no-audit --no-fund playwright@1.65.2
-          npx playwright install --with-deps chromium
-          echo "DART_PLAYWRIGHT_DIR=$dir" >> "$GITHUB_ENV"
+          dir="$RUNNER_TEMP/dart-browser"
+          bin/dart browser install --dir "$dir" --engine chromium
+          # Run again, it has nothing to do
+          bin/dart browser install --dir "$dir" --engine chromium | grep -q '^up to date in '
+          node "$dir/node_modules/playwright/cli.js" install-deps chromium
+          echo "DART_BROWSER_DIR=$dir" >> "$GITHUB_ENV"
+          DART_BROWSER_DIR="$dir" bin/dart browser check
+          DART_BROWSER_DIR="$dir" bin/dart browser check --json | grep -q '"env_var": "DART_BROWSER_DIR"'
 
       - name: Run the browser integration tests
         if: ${{ !cancelled() }}
         env:
           DART_BROWSER_TESTS: require
-        run: go test -race -count=1 -run 'Real|Browser|Script|Playwright' ./internal/browser/ ./cmd/dart/
+        run: DART_PLAYWRIGHT_DIR="$DART_BROWSER_DIR" go test -race -count=1 -run 'Real|Browser|Script|Playwright|Helper' ./internal/browser/ ./cmd/dart/
 
       # Sign in, create a deployment and see it, in a browser, against a
       # fixture app of its own; then again, with a Playwright script
@@ -134,6 +138,17 @@ jobs:
           DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/browser-script.yaml \
             --env-value app_url=http://127.0.0.1:18091 --input name=ci-script-1 --expect-outcome name-taken \
             --artifacts-dir poc-artifacts/browser-script-taken
+          # The browser elsewhere: a Playwright browser server, started from
+          # the same directory, and the example's session connecting to it
+          PLAYWRIGHT_BROWSERS_PATH="$DART_BROWSER_DIR/browsers" node "$DART_BROWSER_DIR/node_modules/playwright/cli.js" \
+            run-server --port 18092 --host 127.0.0.1 > "$RUNNER_TEMP/run-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$app" "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 100); do grep -q '^Listening on' "$RUNNER_TEMP/run-server.log" && break; sleep 0.1; done
+          sed '/^    type: browser$/a\    connect: ws://127.0.0.1:18092/' examples/procedures/browser-signin.yaml > "$RUNNER_TEMP/browser-signin-remote.yaml"
+          grep -q 'connect: ws://127.0.0.1:18092/' "$RUNNER_TEMP/browser-signin-remote.yaml"
+          DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run "$RUNNER_TEMP/browser-signin-remote.yaml" \
+            --env-value app_url=http://127.0.0.1:18091 --input name=ci-remote-1 --artifacts-dir poc-artifacts/browser-signin-remote
 
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app
