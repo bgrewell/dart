@@ -25,6 +25,8 @@ type Executor struct {
 	started  func(*PlanStep)
 	finished func(*StepResult)
 	event    func(Event)
+	// env is the environment the run executes against; nil for none.
+	env Environment
 }
 
 // ExecutorOption configures an Executor.
@@ -65,6 +67,14 @@ func OnStepStarted(f func(*PlanStep)) ExecutorOption {
 // ends, skipped steps included.
 func OnStepFinished(f func(*StepResult)) ExecutorOption {
 	return func(e *Executor) { e.finished = f }
+}
+
+// WithEnvironment sets the environment the run executes against: set up
+// after the run starts, before its first step, and cleaned up after its
+// last, however it ends. A setup that fails skips every step and ends the
+// run with status error, or canceled.
+func WithEnvironment(env Environment) ExecutorOption {
+	return func(e *Executor) { e.env = env }
 }
 
 // OnEvent calls f with each event of the run, in order.
@@ -122,7 +132,20 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		stopped, panicked bool
 		reached           *PlanOutcome
 		last              *Observation
+		setupFailed       bool
 	)
+	if e.env != nil {
+		res.Environment = &EnvironmentResult{ID: e.env.ID(), CleanupMode: e.env.CleanupMode()}
+		// Whatever was set up is cleaned up, even if the run panics
+		defer func() {
+			if res.Environment.Cleanup == nil {
+				res.Environment.Cleanup = CleanupEnvironment(e.env, e.redactor, e.emit)
+			}
+		}()
+		res.Environment.Setup = SetupEnvironment(ctx, e.env, e.redactor, e.emit)
+		setupFailed = res.Environment.Setup.Status != EnvPassed
+		stopped = setupFailed
+	}
 	run := func(ps *PlanStep) *StepResult {
 		if stopped || ctx.Err() != nil {
 			e.skip(res, ps)
@@ -165,12 +188,20 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		res.Assertions = e.finalCheck(plan.Default, last)
 		e.emit(Event{Type: EventOutcomeReached, Outcome: res.Outcome})
 	}
+	if e.env != nil {
+		res.Environment.Cleanup = CleanupEnvironment(e.env, e.redactor, e.emit)
+	}
 	res.Ended = e.now()
 	res.DurationMS = res.Ended.Sub(res.Started).Milliseconds()
 	res.Status = runStatus(ctx, res)
+	if setupFailed && res.Status != RunCanceled {
+		res.Status = RunError
+	}
 	switch {
 	case res.Status == RunCanceled:
 		res.Error = "the run was canceled"
+	case setupFailed:
+		res.Error = "environment setup failed: " + res.Environment.Setup.Error
 	case panicked:
 		res.Error = "the run stopped on an internal error"
 		res.Interrupted = true

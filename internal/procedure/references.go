@@ -38,6 +38,9 @@ type refScope struct {
 	// belongs to, when it is in an outcome; later main steps have not run
 	// when the outcome is reached.
 	outcome, decidedAt string
+	// envValue is set in an environment's values, which can refer only to
+	// os and secret.
+	envValue bool
 }
 
 // references checks every {{...}} reference in the procedure.
@@ -180,7 +183,17 @@ func checkReference(expr string, scope refScope) string {
 	if rest == "" {
 		return "the " + ns + " namespace needs a name, as in {{" + ns + ".name}} " + EscapeHint
 	}
+	if scope.envValue && ns != "os" && ns != "secret" {
+		return "an environment's value can refer only to os and secret"
+	}
 	switch ns {
+	case "env":
+		if rest == ReservedEnvValue || strings.HasPrefix(rest, ReservedEnvValue+".") {
+			parts := strings.SplitN(rest, ".", 3)
+			if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+				return "a node fact has the form env.nodes.<node>.<fact>"
+			}
+		}
 	case "input":
 		if scope.proc == nil {
 			return "the input namespace has no meaning in a suite: give the value itself, or use env, secret or os"
@@ -242,4 +255,36 @@ func stepExists(p *Procedure, id string) bool {
 		}
 	}
 	return false
+}
+
+// validateEnvironment checks an environment's values and that its legacy
+// blocks hold no references.
+func validateEnvironment(r reporter, e *Environment) {
+	for _, v := range e.Values {
+		scanReferences(r, v.node, refScope{where: "value " + quote(v.Name), envValue: true})
+	}
+	for _, k := range EnvironmentBlocks {
+		if n := e.Blocks[k]; n != nil {
+			noReferences(r, n, k, 0)
+		}
+	}
+}
+
+// noReferences reports each {{ in a legacy block of an environment, which
+// the legacy reader would substitute with its own, different, rules.
+func noReferences(r reporter, n *yaml.Node, block string, depth int) {
+	n = resolve(n)
+	if n == nil || depth > 64 {
+		return
+	}
+	switch n.Kind {
+	case yaml.MappingNode, yaml.SequenceNode:
+		for _, c := range n.Content {
+			noReferences(r, c, block, depth+1)
+		}
+	case yaml.ScalarNode:
+		if strings.Contains(n.Value, "{{") {
+			r.errorf(posOf(n), "references are not supported in the %s block of an environment: use values: for settings; secret-backed node credentials are not supported yet", block)
+		}
+	}
 }

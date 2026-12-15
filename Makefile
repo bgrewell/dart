@@ -51,7 +51,7 @@ test: fmt-check vet
 	[ -d bin ] || mkdir bin
 	$(GOBUILD) -o bin/dart ./cmd/dart
 	scripts/check-examples.sh bin/dart
-	bin/dart validate examples/procedures
+	bin/dart validate examples/procedures examples/environments
 
 vet:
 	$(GOCMD) vet ./...

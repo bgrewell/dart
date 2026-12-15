@@ -44,7 +44,7 @@ const pushChunk = 32 * 1024
 // scriptRun is the internal action script steps run: their script, pushed
 // to a new directory on the target, run with its inputs as JSON on stdin.
 // Its stdout is one JSON object, which is the step's document.
-func scriptRun(nodes map[string]ifaces.Node, k killer, sleep func(context.Context, time.Duration) error) engine.Action {
+func scriptRun(nodes targets, k killer, sleep func(context.Context, time.Duration) error) engine.Action {
 	return engine.Action{
 		Name:        engine.ScriptAction,
 		Internal:    true,
@@ -74,8 +74,8 @@ func scriptRun(nodes map[string]ifaces.Node, k killer, sleep func(context.Contex
 			if err != nil {
 				return []error{err}
 			}
-			if _, ok := nodes[target]; !ok {
-				return []error{undefinedNode(target)}
+			if err := nodes.defined(target); err != nil {
+				return []error{err}
 			}
 			return nil
 		},
@@ -93,7 +93,7 @@ type scriptStep struct {
 	body               []byte
 }
 
-func newScriptRun(nodes map[string]ifaces.Node, p engine.Params) (*scriptStep, error) {
+func newScriptRun(nodes targets, p engine.Params) (*scriptStep, error) {
 	s := &scriptStep{}
 	var err error
 	if s.name, err = p.String("run", ""); err != nil {
@@ -124,9 +124,8 @@ func newScriptRun(nodes map[string]ifaces.Node, p engine.Params) (*scriptStep, e
 	if s.input, err = json.Marshal(inputs); err != nil {
 		return nil, fmt.Errorf("encoding the script's inputs as JSON: %w", err)
 	}
-	var ok bool
-	if s.node, ok = nodes[s.target]; !ok {
-		return nil, undefinedNode(s.target)
+	if s.node, err = nodes.node(s.target); err != nil {
+		return nil, err
 	}
 	if s.path == "" {
 		return nil, fmt.Errorf("script %s was not found beside the procedure", s.name)

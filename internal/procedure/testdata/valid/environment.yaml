@@ -1,0 +1,17 @@
+# An environment using the less common corners: an anchor under x-,
+# values of each scalar type, and references to os and secret.
+version: 1
+kind: environment
+id: env.corners
+title: Corners
+x-image: &image ubuntu:noble
+nodes:
+  - name: app
+    type: lxd
+    options: { image: *image }
+values:
+  plain: text
+  port: 8080
+  tls: true
+  home: "{{os.HOME}}"
+  token: "Bearer {{secret.api_token}}"

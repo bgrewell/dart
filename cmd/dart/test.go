@@ -35,7 +35,14 @@ procedures under --path; an id is looked up there too.
 
 Flags:
   --case id                run only this case (repeatable)
-  --env-value name=value   a value for {{env.name}} (repeatable)
+  --env file|id            the environment every case runs against: set up
+                           once before the first case and cleaned up once
+                           after the last (an id is looked up under --path)
+  --cleanup created|none|all
+                           what the environment's cleanup removes (default
+                           created: what this run created)
+  --env-value name=value   a value for {{env.name}}, over the environment's
+                           (repeatable)
   --secrets file           a YAML file of secrets for {{secret.name}}; a
                            secret not in it is read from DART_SECRET_<NAME>
   --path dir               where to find procedures and suites (default .)
@@ -52,7 +59,7 @@ procedure's pre-flight refuses is recorded as refused, and the others run.
 
 Exit codes, the first that applies: 2 invalid definition, usage, or a value
 the suite's inputs cannot resolve; 5 a case errored, was refused or the run
-was interrupted; 4 a case is incomplete; 3 a case is unclassified; 1 a case
+was interrupted, or the environment could not be set up or cleaned up; 4 a case is incomplete; 3 a case is unclassified; 1 a case
 failed or ended with an outcome it did not expect; 0 every case passed.
 `
 
@@ -62,6 +69,7 @@ func runTest(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	return runSuite(ctx, args, stdout, stderr, runEnv{
 		lookupEnv: os.LookupEnv,
+		environ:   os.Environ,
 		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
 		isTTY:     isTerminal(stdout),
 	})
@@ -77,6 +85,8 @@ type testFlags struct {
 	color        string
 	verbose      bool
 	target       string
+	envRef       string
+	cleanup      string
 }
 
 // refusedFlag is a flag dart test knows but does not take.
@@ -103,6 +113,8 @@ func parseTestFlags(args []string) (*testFlags, error) {
 	fs.Var(stringList{&f.cases}, "case", "")
 	fs.Var(refusedFlag{"case inputs come from the suite"}, "input", "")
 	fs.StringVar(&f.secrets, "secrets", "", "")
+	fs.StringVar(&f.envRef, "env", "", "")
+	fs.StringVar(&f.cleanup, "cleanup", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
 	fs.StringVar(&f.artifactsDir, "artifacts-dir", "", "")
 	fs.StringVar(&f.format, "format", "text", "")
@@ -160,7 +172,15 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		return exitcode.Usage
 	}
 
-	reg, err := newRegistry(actions.Options{Nodes: env.nodes})
+	pe, envIssues, err := environmentFlags(f.envRef, f.cleanup, f.path, env)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	if envIssues.HasErrors() {
+		reportDefinitionErrors(envIssues, f.format, stdout)
+		return exitcode.Usage
+	}
+	reg, err := newRegistry(pe.actionOptions(actions.Options{}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -214,7 +234,7 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 			issues = append(issues, i)
 		}
 	}
-	issues = issues.Merge(compileIssues)
+	issues = issues.Merge(envIssues).Merge(compileIssues)
 	issues.Sort()
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)
@@ -243,17 +263,26 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 	}
 	st := &suiteRun{
 		flags: f, env: env, suite: suite, runID: runID, rec: rec, redactor: redactor, reg: reg,
-		definitions: definitions, stdout: stdout, stderr: stderr,
-		meta: runrecord.Meta{Build: buildMeta(version, rev, date, debug.ReadBuildInfo), EnvValues: f.env.values},
+		definitions: definitions, stdout: stdout, stderr: stderr, environment: pe,
+		meta: runrecord.Meta{Build: buildMeta(version, rev, date, debug.ReadBuildInfo), Environment: pe.meta()},
+	}
+	if pe != nil {
+		st.definitions = append(st.definitions, pe.doc)
 	}
 
 	// Suite-level pre-flight: the secrets file and every reference in the
 	// cases' inputs
 	secrets, secretsErr := loadSecrets(f.secrets, env.lookupEnv)
+	secrets.RedactAll(redactor, env.environment())
 	st.secrets = secrets
-	st.resolver = &engine.Resolver{Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
+	st.resolver = &engine.Resolver{Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
+	envValues, envErr := pe.envValues(f.env.values, st.resolver)
+	st.resolver.Env, st.meta.EnvValues = envValues, envValues
+	if pe != nil {
+		st.resolver.Nodes = pe.env
+	}
 	inputs, inputsErr := resolveCaseInputs(st.resolver, cases)
-	if err := errors.Join(secretsErr, inputsErr); err != nil {
+	if err := errors.Join(secretsErr, envErr, inputsErr); err != nil {
 		msg := redactor.String(err.Error())
 		_, _ = fmt.Fprintf(stderr, "dart test: %s\nnothing ran; the refused suite is recorded in %s\n", strings.ReplaceAll(msg, "\n", "\ndart test: "), dir)
 		res := st.result(cases, time.Now())
@@ -287,6 +316,11 @@ type suiteRun struct {
 	meta        runrecord.Meta
 	stdout      io.Writer
 	stderr      io.Writer
+	// environment is set up once for every case; nil when the suite has
+	// none
+	environment *procEnvironment
+	// cleanup cleans the environment up, once
+	cleanup func()
 }
 
 // result is the suite's result with every case not yet run.
@@ -312,6 +346,7 @@ func (st *suiteRun) finish(res *engine.SuiteResult, completion runrecord.Complet
 	}
 	st.meta.Secrets = sortedNames(names)
 	st.meta.Inputs = map[string]any{}
+	errs = append(errs, st.environment.write(st.rec))
 	errs = append(errs, st.rec.FinishSuite(res, completion, st.meta))
 	return redactedErr(st.redactor, errors.Join(errs...))
 }
@@ -329,8 +364,34 @@ func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]s
 	st.rec.Event(engine.Event{Type: engine.EventSuiteStarted, Status: "running"})
 	interrupted := false
 	var recordErrs []error
+	setupFailed := false
+	if pe := st.environment; pe != nil {
+		emit := func(ev engine.Event) {
+			st.rec.Event(ev)
+			if out != nil && (ev.Type == engine.EventEnvironmentSetupFinished || ev.Type == engine.EventEnvironmentCleanupFinished) {
+				out.environment(ev)
+			}
+		}
+		res.Environment = &engine.EnvironmentResult{ID: pe.env.ID(), CleanupMode: pe.env.CleanupMode()}
+		// Whatever was set up is cleaned up once, after the last case
+		defer func() {
+			if res.Environment.Cleanup == nil {
+				res.Environment.Cleanup = engine.CleanupEnvironment(pe.env, st.redactor, emit)
+			}
+		}()
+		res.Environment.Setup = engine.SetupEnvironment(ctx, pe.env, st.redactor, emit)
+		if s := res.Environment.Setup; s.Status == engine.EnvError {
+			setupFailed = true
+			for _, cr := range res.Cases {
+				cr.Status, cr.Error = engine.RunError, "environment setup failed: "+s.Error
+			}
+		}
+		st.cleanup = func() {
+			res.Environment.Cleanup = engine.CleanupEnvironment(pe.env, st.redactor, emit)
+		}
+	}
 	for i, sc := range cases {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || setupFailed {
 			break
 		}
 		cr := res.Cases[i]
@@ -356,6 +417,9 @@ func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]s
 			out.caseLine(cr)
 		}
 	}
+	if st.cleanup != nil {
+		st.cleanup()
+	}
 	res.Ended = time.Now()
 	res.DurationMS = res.Ended.Sub(res.Started).Milliseconds()
 	res.Status = engine.SuiteStatus(res.Cases)
@@ -366,6 +430,9 @@ func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]s
 		completion = runrecord.Canceled
 	case interrupted:
 		completion = runrecord.Interrupted
+	}
+	if setupFailed && res.Error == "" {
+		res.Error = "environment setup failed: " + res.Environment.Setup.Error
 	}
 	d := res.DurationMS
 	st.rec.Event(engine.Event{Type: engine.EventSuiteFinished, Status: string(res.Status), DurationMS: &d, Message: res.Error})
@@ -382,6 +449,12 @@ func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]s
 		out.suiteSummary(res)
 	}
 	code := suiteExitCode(res)
+	if res.Environment != nil && res.Environment.Cleanup != nil && res.Environment.Cleanup.Status != engine.EnvPassed {
+		_, _ = fmt.Fprintf(st.stderr, "dart test: environment cleanup failed: %s\n", res.Environment.Cleanup.Error)
+		if code == exitcode.Passed {
+			code = exitcode.Infrastructure
+		}
+	}
 	if err := errors.Join(recordErrs...); err != nil {
 		_, _ = fmt.Fprintf(st.stderr, "dart test: the run record is incomplete: %v\n", err)
 		if code == exitcode.Passed {
@@ -398,9 +471,9 @@ func (st *suiteRun) runCase(ctx context.Context, sc *suiteCase, cr *engine.CaseR
 	defer func() { cr.DurationMS = time.Since(started).Milliseconds() }()
 	prep := prepareRun(runRequest{
 		doc: sc.doc, contributors: sc.contributors, plan: sc.plan, reg: st.reg,
-		inputs: inputs, env: st.flags.env.values, secrets: st.secrets,
+		inputs: inputs, env: st.resolver.Env, secrets: st.secrets,
 		lookupOS: st.env.lookupEnv, dir: filepath.Join(st.rec.Dir(), runrecord.CasesDir, sc.c.ID),
-		redactor: st.redactor, warn: st.stderr,
+		redactor: st.redactor, warn: st.stderr, environment: st.environment, sharedEnv: true,
 	})
 	if prep.setup != nil {
 		for _, n := range prep.setup.resolver.SecretNames() {

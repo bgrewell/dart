@@ -155,7 +155,7 @@ func TestScriptRefusals(t *testing.T) {
 	assert.EqualError(t, err, "script s.sh has no shebang line, such as #!/bin/sh: DART runs it as a program, so its first line must say what runs it")
 	_, err = a.Run(context.Background(), engine.StepContext{StepID: "s"},
 		engine.Params{"run": "s.sh", "path": writeScript(t, "#!/bin/sh\necho '{}'\n"), "target": "nowhere"})
-	assert.EqualError(t, err, "node nowhere is not defined; environment files arrive in Phase 1 PR 8")
+	assert.EqualError(t, err, "node nowhere is not defined: the run has no environment; pass --env with one that defines it")
 	_, err = a.Run(context.Background(), engine.StepContext{StepID: "s"},
 		engine.Params{"run": "s.sh", "path": filepath.Join(t.TempDir(), "gone.sh")})
 	require.Error(t, err)

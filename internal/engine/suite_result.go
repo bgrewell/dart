@@ -27,7 +27,10 @@ type SuiteResult struct {
 	Ended      time.Time     `json:"ended"`
 	DurationMS int64         `json:"duration_ms"`
 	Cases      []*CaseResult `json:"cases"`
-	RunDir     string        `json:"run_dir,omitempty"`
+	// Environment is how the suite's environment was set up, once for
+	// every case, and cleaned up; nil when it has none.
+	Environment *EnvironmentResult `json:"environment,omitempty"`
+	RunDir      string             `json:"run_dir,omitempty"`
 }
 
 // CaseResult is how one case of a suite went.

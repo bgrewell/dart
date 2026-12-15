@@ -14,7 +14,8 @@ import (
 // step time:
 //
 //   - input.X: the bound procedure inputs;
-//   - env.X: the environment definition's values;
+//   - env.X: the environment definition's values, and
+//     env.nodes.<node>.<fact> its nodes' facts, through Nodes;
 //   - secret.X: Secrets, registered with the Redactor when resolved;
 //   - os.X: the process environment, through LookupOS;
 //   - steps.ID.outputs.K: outputs recorded by earlier steps.
@@ -24,6 +25,9 @@ type Resolver struct {
 	Secrets  *Secrets
 	LookupOS func(string) (string, bool)
 	Redactor *Redactor
+	// Nodes gives env.nodes.<node>.<fact>; nil when the run has no
+	// environment.
+	Nodes NodeFacts
 
 	outputs map[string]map[string]any
 	secrets map[string]bool
@@ -134,9 +138,12 @@ func (r *Resolver) lookup(expr string) (any, error) {
 		}
 		return v, nil
 	case "env":
+		if rest, ok := strings.CutPrefix(name, procedure.ReservedEnvValue+"."); ok {
+			return r.nodeFact(rest)
+		}
 		v, ok := r.Env[name]
 		if !ok {
-			return nil, fmt.Errorf("env.%s is not set (pass --env-value %s=... or, from PR 8, an environment file)", name, name)
+			return nil, fmt.Errorf("env.%s is not set (pass --env-value %s=... or give it in the environment's values)", name, name)
 		}
 		return v, nil
 	case "secret":
@@ -201,4 +208,58 @@ func text(v any) string {
 		return fmt.Sprint(v)
 	}
 	return string(data)
+}
+
+// NodeFacts are the facts of an environment's nodes, such as a node's
+// address.
+type NodeFacts interface {
+	// HasNode reports whether the environment defines a node called name.
+	HasNode(name string) bool
+	// NodeFact returns a fact of a node. It fails before the environment
+	// is set up, and for a fact the node does not have.
+	NodeFact(node, fact string) (string, error)
+}
+
+// splitNodeFact splits <node>.<fact>, where the node's name may itself
+// hold dots, into a node the environment defines and the fact. Without
+// such a node, node is the text before the first dot.
+func (r *Resolver) splitNodeFact(rest string) (node, fact string, found bool) {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '.' || i == 0 || i == len(rest)-1 {
+			continue
+		}
+		if r.Nodes != nil && r.Nodes.HasNode(rest[:i]) {
+			return rest[:i], rest[i+1:], true
+		}
+	}
+	node, fact, _ = strings.Cut(rest, ".")
+	return node, fact, false
+}
+
+// checkNodeFact reports what is wrong with env.nodes.<rest> before the
+// environment is set up: no environment, or no such node.
+func (r *Resolver) checkNodeFact(rest string) error {
+	node, fact, found := r.splitNodeFact(rest)
+	switch {
+	case fact == "":
+		return fmt.Errorf("env.nodes.%s: a node fact has the form env.nodes.<node>.<fact>", rest)
+	case r.Nodes == nil:
+		return fmt.Errorf("env.nodes.%s is not available: the run has no environment; pass --env with one that defines node %s", rest, node)
+	case !found:
+		return fmt.Errorf("env.nodes.%s is not available: the environment has no node %s", rest, node)
+	}
+	return nil
+}
+
+// nodeFact resolves env.nodes.<rest>.
+func (r *Resolver) nodeFact(rest string) (any, error) {
+	if err := r.checkNodeFact(rest); err != nil {
+		return nil, err
+	}
+	node, fact, _ := r.splitNodeFact(rest)
+	v, err := r.Nodes.NodeFact(node, fact)
+	if err != nil {
+		return nil, fmt.Errorf("env.nodes.%s is not available: %w", rest, err)
+	}
+	return v, nil
 }

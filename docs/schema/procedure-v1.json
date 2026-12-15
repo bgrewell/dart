@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/bgrewell/dart/blob/next/docs/schema/procedure-v1.json",
   "title": "DART definition, version 1",
-  "description": "A DART procedure (kind: procedure) or suite (kind: suite). The schema checks structure; references between definitions, step ordering and outcome rules are checked by dart validate.",
+  "description": "A DART procedure (kind: procedure), suite (kind: suite) or environment (kind: environment). The schema checks structure; an environment's nodes, docker and lxd blocks are checked by dart validate with the legacy suite rules; references between definitions, step ordering and outcome rules are checked by dart validate.",
   "type": "object",
   "required": ["version", "kind"],
   "properties": {
     "version": { "const": 1 },
-    "kind": { "enum": ["procedure", "suite"] }
+    "kind": { "enum": ["procedure", "suite", "environment"] }
   },
   "allOf": [
     {
@@ -17,6 +17,10 @@
     {
       "if": { "properties": { "kind": { "const": "suite" } }, "required": ["kind"] },
       "then": { "$ref": "#/$defs/suite" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "environment" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/environment" }
     }
   ],
   "$defs": {
@@ -302,6 +306,27 @@
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/case" }
+        }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "environment": {
+      "type": "object",
+      "required": ["version", "kind", "id"],
+      "properties": {
+        "version": true,
+        "kind": true,
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "nodes": true,
+        "docker": true,
+        "lxd": true,
+        "values": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$", "not": { "const": "nodes" } },
+          "additionalProperties": { "type": ["string", "number", "boolean"] }
         }
       },
       "patternProperties": { "^x-": true },

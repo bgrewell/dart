@@ -38,7 +38,7 @@ var invalidCases = []invalidCase{
 	{"flag-string.yaml", 11, `script.mutates of step "wait" must be true or false, not a string`, true},
 	{"identical-asserts.yaml", 18, `outcomes "full" and "quota" have the same assertions`, false},
 	{"input-type.yaml", 8, `the default of input "count" must be an integer`, true},
-	{"kind-environment.yaml", 2, `kind environment is not supported yet (Phase 1 PR 8)`, true},
+	{"kind-environment.yaml", 4, `values must be a mapping of names to values`, true},
 	{"kind-unknown.yaml", 2, `unknown kind "scenario"`, true},
 	{"later-step-output.yaml", 10, `refers to step "second", which does not run before this point`, false},
 	{"missing-safety-flag.yaml", 8, `script of step "wait" is missing the safety flag mutates`, true},

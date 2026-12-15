@@ -14,6 +14,7 @@ import (
 	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/docker"
+	"github.com/bgrewell/dart/internal/environment"
 	"github.com/bgrewell/dart/internal/formatters"
 	"github.com/bgrewell/dart/internal/logger"
 	"github.com/bgrewell/dart/internal/lxd"
@@ -184,29 +185,15 @@ func Formatter(cmdFlags *CmdlineFlags) (formatters.Formatter, error) {
 
 func Nodes(cfg *config.Configuration, dockerWrapper *docker.Wrapper, lxdWrapper *lxd.Wrapper) (map[string]ifaces.Node, error) {
 	// Create nodes for testing using both Docker and LXD wrappers
-	nodes, err := nodetypes.CreateNodesWithWrappers(cfg.Nodes, dockerWrapper, lxdWrapper)
-	if err != nil {
-		return nil, err
-	}
-	return nodes, nil
+	return environment.Nodes(cfg, dockerWrapper, lxdWrapper)
 }
 
 func DockerWrapper(cfg *config.Configuration) (*docker.Wrapper, error) {
-	// Create the Docker wrapper
-	dw, err := docker.NewWrapper(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return dw, nil
+	return environment.DockerWrapper(cfg)
 }
 
 func LxdWrapper(cfg *config.Configuration) (*lxd.Wrapper, error) {
-	// Only create LXD wrapper if LXD is configured
-	if cfg.Lxd == nil {
-		return nil, nil
-	}
-	// Create the LXD wrapper
-	lw, err := lxd.NewWrapper(cfg.Lxd)
+	lw, err := environment.LxdWrapper(cfg)
 	if err != nil {
 		// LXD might not be available on the system, which is fine
 		// Just return nil and let nodes handle it individually
@@ -217,13 +204,7 @@ func LxdWrapper(cfg *config.Configuration) (*lxd.Wrapper, error) {
 
 func Controller(params ControllerParams) (ctrl *internal.TestController, err error) {
 	// Build the list of platform managers
-	var platforms []ifaces.PlatformManager
-	if params.DockerWrapper != nil {
-		platforms = append(platforms, params.DockerWrapper)
-	}
-	if params.LxdWrapper != nil {
-		platforms = append(platforms, params.LxdWrapper)
-	}
+	platforms := environment.Platforms(params.DockerWrapper, params.LxdWrapper)
 
 	// Create the test controller with raw configs; steps/tests are created
 	// inside Run() after nodes are set up and facts are gathered.

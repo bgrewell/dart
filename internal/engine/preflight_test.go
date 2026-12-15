@@ -38,10 +38,10 @@ steps:
 	}
 	err := Preflight(doc.Procedure, fakeRegistry(t), r)
 	require.Error(t, err)
-	assert.Equal(t, `env.url is not set (pass --env-value url=... or, from PR 8, an environment file)
+	assert.Equal(t, `env.url is not set (pass --env-value url=... or give it in the environment's values)
 secret.missing is not set: it is not in the secrets file s.yaml, and DART_SECRET_MISSING is not set
 os.IN_OUTCOME is not set: the variable IN_OUTCOME is not in DART's environment
-env.in_then is not set (pass --env-value in_then=... or, from PR 8, an environment file)
+env.in_then is not set (pass --env-value in_then=... or give it in the environment's values)
 step "t" of outcome "other": node nowhere is not defined`, err.Error())
 	assert.Equal(t, "***", r.Redactor.String("s3cr3t"), "secrets read in pre-flight are redacted")
 
