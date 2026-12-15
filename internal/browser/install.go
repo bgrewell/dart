@@ -33,6 +33,10 @@ var playwrightVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
 // version, such as 1.65.2.
 func ValidPlaywrightVersion(v string) bool { return playwrightVersion.MatchString(v) }
 
+// SupportedPlaywrightVersion reports whether v is MinPlaywright or later,
+// so that browser steps can use it.
+func SupportedPlaywrightVersion(v string) bool { return compareVersions(v, MinPlaywright) >= 0 }
+
 // InstallRequest is what dart browser install is asked for.
 type InstallRequest struct {
 	Dir        string

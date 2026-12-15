@@ -35,7 +35,8 @@ and architecture, and DART uses it from there.
                    directory, ~/.cache/dart/browser on Linux, which DART
                    looks in by itself)
   --engine E       the engines, comma-separated or repeated (default chromium)
-  --playwright V   the Playwright version (default ` + browser.DefaultPlaywrightVersion + `)
+  --playwright V   the Playwright version, ` + browser.MinPlaywright + ` or later (default
+                   ` + browser.DefaultPlaywrightVersion + `)
   --node V         also download Node V, such as 22.12.0, or 22 for the
                    latest 22.x, from nodejs.org, checked against its
                    SHASUMS256.txt; without it, the host's node and npm are used
@@ -132,6 +133,9 @@ func browserInstall(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if !browser.ValidPlaywrightVersion(*pw) {
 		return browserUsageError(stderr, fmt.Sprintf("--playwright %q is not an exact version, such as %s", *pw, browser.DefaultPlaywrightVersion))
+	}
+	if !browser.SupportedPlaywrightVersion(*pw) {
+		return browserUsageError(stderr, fmt.Sprintf("--playwright %s is older than %s, the oldest DART supports", *pw, browser.MinPlaywright))
 	}
 	if *node != "" && !browser.ValidNodeVersion(*node) {
 		return browserUsageError(stderr, fmt.Sprintf("--node %q is not a Node version, such as 22.12.0, or 22 for the latest 22.x", *node))

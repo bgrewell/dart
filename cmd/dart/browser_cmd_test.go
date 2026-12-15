@@ -220,3 +220,25 @@ func TestBrowserInstallWithoutNPM(t *testing.T) {
 	assert.Equal(t, "dart browser install: node was not found on PATH; install Node 20 or later, or give --node <version> to download Node into the directory\n", stderr)
 }
 
+// A Playwright older than DART supports is a usage error, before
+// anything is installed.
+func TestBrowserInstallTooOld(t *testing.T) {
+	log := fakeTools(t)
+	dir := filepath.Join(t.TempDir(), "dart-browser")
+	for _, v := range []string{"1.64.1", "1.65.0-alpha"} {
+		t.Run(v, func(t *testing.T) {
+			code, _, stderr := browserCLI(t, "", "install", "--dir", dir, "--playwright", v)
+			if v == "1.65.0-alpha" {
+				// a pre-release counts as its release, as the driver's check does
+				assert.Equal(t, exitcode.Passed, code, stderr)
+				return
+			}
+			assert.Equal(t, exitcode.Usage, code)
+			assert.Contains(t, stderr, "dart browser: --playwright 1.64.1 is older than 1.65.0, the oldest DART supports\n")
+			_, err := os.Stat(log)
+			assert.True(t, os.IsNotExist(err), "nothing ran")
+			_, err = os.Stat(dir)
+			assert.True(t, os.IsNotExist(err), "nothing was made")
+		})
+	}
+}

@@ -1871,7 +1871,7 @@ dart browser check [--json]
 |---|---|
 | `--dir D` | Where. Default: the default directory above, which DART looks in by itself. Another needs `DART_BROWSER_DIR` set to it. |
 | `--engine E` | The engines: comma-separated, or the flag repeated. Default `chromium`. |
-| `--playwright V` | The Playwright version, exactly. Default `1.65.2`, the one DART is tested with. |
+| `--playwright V` | The Playwright version, exactly: `1.65.0` or later. Default `1.65.2`, the one DART is tested with. |
 | `--node V` | Download Node too: `22.12.0`, or `22` for the latest 22.x. Without it, the host's `node` and `npm` install, and the host's `node` runs the helper. |
 
 It installs `playwright@V` with npm into `D/node_modules`, then the
@@ -1897,6 +1897,7 @@ directory beside `D`, `.<name of D>-staging-*`, and moved into `D` only
 once all of it has succeeded, `dart-browser.json` last: when an install
 fails or is interrupted (Ctrl-C), `D` is as it was, and the staging
 directory is removed. It exits `0` when done, `2` for a flag it refuses,
+such as a Playwright older than `1.65.0`, before it downloads anything,
 and `5` when it can't install: no `npm` or `node` (give `--node` to
 bring them), or a download that failed.
 
