@@ -1,0 +1,7 @@
+kind: procedure
+id: header.no-version
+title: No version
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

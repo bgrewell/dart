@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bgrewell/dart/blob/next/docs/schema/procedure-v1.json",
+  "title": "DART definition, version 1",
+  "description": "A DART procedure (kind: procedure) or suite (kind: suite). The schema checks structure; references between definitions, step ordering and outcome rules are checked by dart validate.",
+  "type": "object",
+  "required": ["version", "kind"],
+  "properties": {
+    "version": { "const": 1 },
+    "kind": { "enum": ["procedure", "suite"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "procedure" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/procedure" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "suite" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/suite" }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "description": "Lowercase letters, digits, '.', '_' and '-', starting with a letter or digit.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "name": {
+      "description": "An input or output name, as used in {{input.name}} and {{steps.<id>.outputs.name}}.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "text": { "type": "string", "pattern": "\\S" },
+    "duration": {
+      "description": "A positive Go duration with a unit, such as 30s, 15m or 2h.",
+      "type": "string",
+      "pattern": "^(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|ms|s|m|h))+$"
+    },
+    "stringList": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "procedure": {
+      "type": "object",
+      "required": ["version", "kind", "id", "title", "steps"],
+      "properties": {
+        "version": true,
+        "kind": true,
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "type": "string" },
+        "tags": { "$ref": "#/$defs/stringList" },
+        "inputs": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "$ref": "#/$defs/input" }
+        },
+        "requires": { "$ref": "#/$defs/stringList" },
+        "covers": { "$ref": "#/$defs/stringList" },
+        "defaults": {
+          "type": "object",
+          "properties": { "decide_timeout": { "$ref": "#/$defs/duration" } },
+          "additionalProperties": false
+        },
+        "outcomes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/id",
+            "not": { "enum": ["unclassified", "incomplete", "blocked"] }
+          },
+          "additionalProperties": {
+            "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/outcome" }]
+          }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/step" }
+        }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "input": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["string", "integer", "number", "boolean", "secret"] },
+        "description": { "type": "string" },
+        "default": true,
+        "example": true,
+        "required": { "type": "boolean" },
+        "enum": { "type": "array", "minItems": 1 }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "enum": ["string", "secret"] } } },
+          "then": {
+            "properties": {
+              "default": { "type": "string" },
+              "example": { "type": "string" },
+              "enum": { "items": { "type": "string" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "integer" } } },
+          "then": {
+            "properties": {
+              "default": { "type": "integer" },
+              "example": { "type": "integer" },
+              "enum": { "items": { "type": "integer" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "number" } } },
+          "then": {
+            "properties": {
+              "default": { "type": "number" },
+              "example": { "type": "number" },
+              "enum": { "items": { "type": "number" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "boolean" } } },
+          "then": {
+            "properties": {
+              "default": { "type": "boolean" },
+              "example": { "type": "boolean" },
+              "enum": { "items": { "type": "boolean" } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "secret" } } },
+          "then": {
+            "description": "Secrets are never written in plain text: no default and no enum.",
+            "not": { "anyOf": [{ "required": ["default"] }, { "required": ["enum"] }] }
+          }
+        }
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "default": { "type": "boolean" },
+        "description": { "type": "string" },
+        "assert": { "$ref": "#/$defs/calls" },
+        "then": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/thenStep" }
+        }
+      },
+      "additionalProperties": false,
+      "if": { "properties": { "default": { "const": true } }, "required": ["default"] },
+      "then": {
+        "description": "The default outcome is reached by finishing the procedure, so it has no then: steps.",
+        "not": { "required": ["then"] }
+      }
+    },
+    "call": {
+      "description": "An action or assertion: a dotted type name and its parameters, which the type defines.",
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" }
+      }
+    },
+    "calls": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/call" }
+    },
+    "step": {
+      "type": "object",
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "description": { "type": "string" },
+        "action": { "$ref": "#/$defs/call" },
+        "manual": { "$ref": "#/$defs/manual" },
+        "script": { "$ref": "#/$defs/script" },
+        "assert": { "$ref": "#/$defs/calls" },
+        "decide": { "$ref": "#/$defs/decide" },
+        "outputs": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "type": "string", "pattern": "^\\$" }
+        },
+        "capture": {
+          "type": "object",
+          "properties": {
+            "screenshot": { "$ref": "#/$defs/id" },
+            "files": { "$ref": "#/$defs/stringList" }
+          },
+          "additionalProperties": false
+        },
+        "documentation": {
+          "type": "object",
+          "properties": { "include": { "type": "boolean" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        { "required": ["action"] },
+        { "required": ["manual"] },
+        { "required": ["script"] }
+      ]
+    },
+    "thenStep": {
+      "description": "A step of an outcome's then: list, which cannot decide.",
+      "$ref": "#/$defs/step",
+      "not": { "required": ["decide"] }
+    },
+    "decide": {
+      "oneOf": [
+        { "$ref": "#/$defs/outcomeList" },
+        {
+          "type": "object",
+          "required": ["outcomes"],
+          "properties": {
+            "outcomes": { "$ref": "#/$defs/outcomeList" },
+            "timeout": { "$ref": "#/$defs/duration" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "outcomeList": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "manual": {
+      "type": "object",
+      "required": ["instructions"],
+      "properties": {
+        "instructions": { "$ref": "#/$defs/text" },
+        "confirm": { "type": "string" },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "$ref": "#/$defs/text" },
+              "required": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "answers": {
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "type": "string" }
+        },
+        "mutates": { "type": "boolean" },
+        "destructive": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "script": {
+      "type": "object",
+      "required": ["idempotent", "mutates", "destructive"],
+      "properties": {
+        "run": { "type": "string" },
+        "playwright": { "type": "string" },
+        "target": { "type": "string" },
+        "session": { "type": "string" },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "inputs": { "type": "object" },
+        "idempotent": { "type": "boolean" },
+        "mutates": { "type": "boolean" },
+        "destructive": { "type": "boolean" }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        { "required": ["run"] },
+        { "required": ["playwright"] }
+      ]
+    },
+    "suite": {
+      "type": "object",
+      "required": ["version", "kind", "id", "cases"],
+      "properties": {
+        "version": true,
+        "kind": true,
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "tags": { "$ref": "#/$defs/stringList" },
+        "cases": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/case" }
+        }
+      },
+      "patternProperties": { "^x-": true },
+      "additionalProperties": false
+    },
+    "case": {
+      "type": "object",
+      "required": ["id", "procedure"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "procedure": { "type": "string" },
+        "inputs": { "type": "object" },
+        "expect": {
+          "type": "object",
+          "required": ["outcome"],
+          "properties": { "outcome": { "type": "string" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

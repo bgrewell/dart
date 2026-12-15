@@ -1,0 +1,12 @@
+version: 1
+kind: procedure
+id: script.flag-string
+title: A safety flag given as a string
+steps:
+  - id: wait
+    title: Wait
+    script:
+      run: ./wait.sh
+      idempotent: true
+      mutates: "false"
+      destructive: false

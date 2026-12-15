@@ -1,0 +1,14 @@
+version: 1
+kind: procedure
+id: outcomes.none-default
+title: No default outcome
+outcomes:
+  ok: {}
+  broken:
+    assert: [{ type: http.status, value: 500 }]
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    decide: [broken]
+    assert: [{ type: http.status, value: 200 }]

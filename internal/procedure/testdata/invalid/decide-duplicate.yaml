@@ -1,0 +1,14 @@
+version: 1
+kind: procedure
+id: decide.duplicate
+title: An outcome listed twice
+outcomes:
+  done: { default: true }
+  broken:
+    assert: [{ type: http.status, value: 500 }]
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    decide: { outcomes: [broken, broken], timeout: 10s }
+    assert: [{ type: http.status, value: 200 }]

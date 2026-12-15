@@ -1,0 +1,11 @@
+version: 1
+kind: procedure
+id: script.missing-flag
+title: A script without mutates
+steps:
+  - id: wait
+    title: Wait
+    script:
+      run: ./wait.sh
+      idempotent: true
+      destructive: false

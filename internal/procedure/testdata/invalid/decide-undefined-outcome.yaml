@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: decide.undefined
+title: Decide names an undefined outcome
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    decide: [quota-exceeded]
+    assert: [{ type: http.status, value: 200 }]

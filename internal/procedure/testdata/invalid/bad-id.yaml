@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: Deployments.Create
+title: An id with capitals
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

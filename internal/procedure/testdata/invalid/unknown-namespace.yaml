@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: refs.namespace
+title: An unknown namespace
+steps:
+  - id: go
+    title: Go
+    action:
+      type: http.request
+      url: "{{vars.api_url}}/deployments"

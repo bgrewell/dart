@@ -340,6 +340,13 @@ func RegisterHooks(params RunParams) {
 }
 
 func main() {
+	// Subcommands are dispatched before the flag parsing below, which
+	// stays exactly as it was for the flag-only invocation
+	if len(os.Args) > 1 {
+		if cmd, ok := lookupSubcommand(os.Args[1]); ok {
+			os.Exit(cmd(os.Args[2:], os.Stdout, os.Stderr))
+		}
+	}
 
 	u := usage.NewUsage(
 		usage.WithApplicationName("dart"),

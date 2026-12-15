@@ -1,0 +1,14 @@
+version: 1
+kind: procedure
+id: outcomes.reserved
+title: A reserved outcome name
+outcomes:
+  done: { default: true }
+  unclassified:
+    assert: [{ type: http.status, value: 500 }]
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    decide: [unclassified]
+    assert: [{ type: http.status, value: 200 }]

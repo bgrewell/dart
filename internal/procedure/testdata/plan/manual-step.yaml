@@ -1,0 +1,21 @@
+# The manual step of the evolution plan, section 8.6, verbatim below the
+# steps: key, wrapped in the smallest procedure around it.
+version: 1
+kind: procedure
+
+id: plan.manual-step
+title: Install from the ISO
+
+steps:
+  - id: boot-installer
+    title: Boot the server from the ISO
+    manual:
+      instructions: >
+        Power on the server and pick the USB device in the boot menu.
+      confirm: Did the installer reach the language screen?
+      evidence:
+        - { type: photo, required: false }
+      timeout: 2h
+    assert:
+      - type: ssh.reachable
+        target: { host: "{{env.node}}" }

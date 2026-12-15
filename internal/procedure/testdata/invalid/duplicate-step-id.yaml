@@ -1,0 +1,18 @@
+version: 1
+kind: procedure
+id: dup.steps
+title: Duplicate step ids
+outcomes:
+  done: { default: true }
+  broken:
+    assert: [{ type: http.status, value: 500 }]
+    then:
+      - id: check
+        title: Check again
+        action: { type: http.request, url: "http://x" }
+steps:
+  - id: check
+    title: Check
+    action: { type: http.request, url: "http://x" }
+    decide: [broken]
+    assert: [{ type: http.status, value: 200 }]

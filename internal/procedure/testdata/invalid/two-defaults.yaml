@@ -1,0 +1,11 @@
+version: 1
+kind: procedure
+id: outcomes.two-defaults
+title: Two default outcomes
+outcomes:
+  ok: { default: true }
+  fine: { default: true }
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

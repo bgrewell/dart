@@ -1,0 +1,12 @@
+version: 1
+kind: procedure
+id: refs.input
+title: An undeclared input
+inputs:
+  name: { type: string }
+steps:
+  - id: fill
+    title: Fill
+    action:
+      type: browser.fill
+      value: "Name: {{ input.nmae }}"

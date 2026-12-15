@@ -1,0 +1,99 @@
+version: 1
+kind: procedure
+
+id: deployments.create
+title: Create a deployment
+
+description: >
+  Create a new deployment that will contain
+  the 5G core, gNBs, and associated resources.
+
+tags:
+  - deployment
+  - lifecycle
+  - smoke
+
+inputs:
+  name:
+    type: string
+    description: A unique deployment name
+    example: Campus Network
+
+requires:
+  - system.healthy
+  - session.authenticated
+
+covers:
+  - ui.deployments.create
+  - api.deployments.list
+  - requirement.deployment-persistence
+
+steps:
+  - id: navigate
+    title: Open the deployments page
+    description: >
+      Select Deploy from the navigation menu
+      to view existing deployments.
+    action:
+      type: browser.click
+      target:
+        role: link
+        name: Deploy
+    assert:
+      - type: browser.visible
+        target:
+          text: Deployments
+    capture:
+      screenshot: deployments-page
+
+  - id: open-dialog
+    title: Open the deployment creation dialog
+    description: Click Create Deployment.
+    action:
+      type: browser.click
+      target:
+        role: button
+        name: Create Deployment
+    capture:
+      screenshot: create-deployment-dialog
+
+  - id: enter-name
+    title: Enter a deployment name
+    description: Enter a unique name in the Deployment Name field.
+    action:
+      type: browser.fill
+      target:
+        label: Deployment Name
+      value: "{{input.name}}"
+    capture:
+      screenshot: completed-deployment-form
+
+  - id: submit
+    title: Create the deployment
+    description: Click Create and confirm that the deployment appears in the list.
+    action:
+      type: browser.click
+      target:
+        role: button
+        name: Create
+    assert:
+      - type: browser.visible
+        target:
+          text: "{{input.name}}"
+    capture:
+      screenshot: deployment-created
+
+  - id: verify-backend
+    title: Verify the deployment was persisted
+    documentation:
+      include: false
+    action:
+      type: http.request
+      method: GET
+      url: "{{env.api_url}}/deployments"
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: "$[*].name"
+        value: "{{input.name}}"

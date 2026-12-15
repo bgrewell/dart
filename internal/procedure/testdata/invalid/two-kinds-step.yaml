@@ -1,0 +1,9 @@
+version: 1
+kind: procedure
+id: steps.two-kinds
+title: A step that acts and runs a script
+steps:
+  - id: both
+    title: Both
+    action: { type: http.request, url: "http://x" }
+    script: { run: ./x.sh, idempotent: true, mutates: false, destructive: false }

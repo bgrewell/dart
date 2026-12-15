@@ -1,0 +1,416 @@
+// Package procedure reads and statically validates DART's versioned
+// definition files: procedures (kind: procedure) and the suites that run
+// them (kind: suite). It parses strictly, reports every problem with its
+// file, line and column, and executes nothing.
+//
+// The package imports no other internal package, so its types can later be
+// exposed to an SDK without dragging the legacy engine along.
+package procedure
+
+import (
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Version is the definition format version this package reads.
+const Version = 1
+
+// DefaultDecideTimeout is how long a decision point waits when neither the
+// step nor the procedure's defaults set a timeout.
+const DefaultDecideTimeout = 30 * time.Second
+
+// DefaultOutcomeName is the outcome a procedure without an outcomes block
+// ends with when it runs to completion.
+const DefaultOutcomeName = "success"
+
+// Kind is the kind of definition a file holds.
+type Kind string
+
+// The kinds of definition file.
+const (
+	KindProcedure   Kind = "procedure"
+	KindSuite       Kind = "suite"
+	KindEnvironment Kind = "environment"
+)
+
+// Position is a 1-based line and column in a definition file. The zero
+// value means the position is unknown.
+type Position struct {
+	Line   int `json:"line"`
+	Column int `json:"column"`
+}
+
+// posOf returns the position of a YAML node.
+func posOf(n *yaml.Node) Position {
+	if n == nil {
+		return Position{}
+	}
+	return Position{Line: n.Line, Column: n.Column}
+}
+
+// Ref is a string that names something defined elsewhere, such as an
+// outcome or a procedure, kept with its position for error messages.
+type Ref struct {
+	Value string
+	Pos   Position
+}
+
+// Document is one parsed definition file.
+type Document struct {
+	Path      string
+	Kind      Kind
+	Procedure *Procedure
+	Suite     *Suite
+}
+
+// ID returns the ID of the procedure or suite the document defines.
+func (d *Document) ID() string {
+	switch {
+	case d.Procedure != nil:
+		return d.Procedure.ID
+	case d.Suite != nil:
+		return d.Suite.ID
+	}
+	return ""
+}
+
+// idPos returns the position of the document's ID.
+func (d *Document) idPos() Position {
+	switch {
+	case d.Procedure != nil:
+		return d.Procedure.IDPos
+	case d.Suite != nil:
+		return d.Suite.IDPos
+	}
+	return Position{}
+}
+
+// Procedure is an operation: typed inputs, ordered steps and the named
+// outcomes it can end with.
+type Procedure struct {
+	ID          string
+	Title       string
+	Description string
+	Tags        []string
+	// Inputs are in declaration order.
+	Inputs []*Input
+	// Requires names prerequisites: procedure IDs, or conditions defined
+	// elsewhere.
+	Requires []Ref
+	// Covers lists the capabilities the procedure exercises; free text.
+	Covers   []string
+	Defaults Defaults
+	// Outcomes are in declaration order. Without an outcomes block this
+	// holds the implicit default outcome "success".
+	Outcomes []*Outcome
+	Steps    []*Step
+
+	Pos   Position
+	IDPos Position
+	// OutcomesPos is where the outcomes block is, when there is one.
+	OutcomesPos Position
+	root        *yaml.Node
+}
+
+// Input returns the declared input called name, or nil.
+func (p *Procedure) Input(name string) *Input {
+	for _, in := range p.Inputs {
+		if in.Name == name {
+			return in
+		}
+	}
+	return nil
+}
+
+// Outcome returns the outcome called name, or nil.
+func (p *Procedure) Outcome(name string) *Outcome {
+	for _, o := range p.Outcomes {
+		if o.Name == name {
+			return o
+		}
+	}
+	return nil
+}
+
+// DefaultOutcome returns the outcome reached when the procedure runs to the
+// end, or nil when the definition does not have exactly one.
+func (p *Procedure) DefaultOutcome() *Outcome {
+	var found *Outcome
+	for _, o := range p.Outcomes {
+		if o.Default {
+			if found != nil {
+				return nil
+			}
+			found = o
+		}
+	}
+	return found
+}
+
+// DecideTimeout returns how long a decision point at step waits: the
+// step's own timeout, else the procedure default, else
+// DefaultDecideTimeout.
+func (p *Procedure) DecideTimeout(step *Step) time.Duration {
+	if step != nil && step.Decide != nil && step.Decide.Timeout > 0 {
+		return step.Decide.Timeout
+	}
+	if p.Defaults.DecideTimeout > 0 {
+		return p.Defaults.DecideTimeout
+	}
+	return DefaultDecideTimeout
+}
+
+// Defaults holds procedure-wide settings.
+type Defaults struct {
+	// DecideTimeout is zero when not set.
+	DecideTimeout time.Duration
+}
+
+// InputType is the type of a procedure input.
+type InputType string
+
+// The input types.
+const (
+	TypeString  InputType = "string"
+	TypeInteger InputType = "integer"
+	TypeNumber  InputType = "number"
+	TypeBoolean InputType = "boolean"
+	TypeSecret  InputType = "secret"
+)
+
+// Input is a declared procedure input.
+type Input struct {
+	Name        string
+	Type        InputType
+	Description string
+	Default     any
+	HasDefault  bool
+	Example     any
+	HasExample  bool
+	// Required is true when the input must be given; it defaults to true
+	// when there is no default.
+	Required bool
+	Enum     []any
+
+	Pos Position
+}
+
+// StepKind says what a step does.
+type StepKind string
+
+// The step kinds; a step is exactly one of them.
+const (
+	StepAction StepKind = "action"
+	StepManual StepKind = "manual"
+	StepScript StepKind = "script"
+)
+
+// Step is one step of a procedure, or of an outcome's then: list.
+type Step struct {
+	ID          string
+	Title       string
+	Description string
+	// Exactly one of Action, Manual and Script is set.
+	Action *Call
+	Manual *Manual
+	Script *Script
+	Assert []*Call
+	Decide *Decide
+	// Outputs map names to JSONPath expressions, in declaration order.
+	Outputs       []Output
+	Capture       *Capture
+	Documentation *Documentation
+
+	Pos   Position
+	IDPos Position
+	node  *yaml.Node
+}
+
+// Kind returns what the step does, or "" for a step that failed to parse.
+func (s *Step) Kind() StepKind {
+	switch {
+	case s.Action != nil:
+		return StepAction
+	case s.Manual != nil:
+		return StepManual
+	case s.Script != nil:
+		return StepScript
+	}
+	return ""
+}
+
+// Output returns the step's output called name and whether it exists.
+func (s *Step) Output(name string) (Output, bool) {
+	for _, o := range s.Outputs {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return Output{}, false
+}
+
+// Call is an action or an assertion: a dotted type name and its
+// parameters, kept raw. What the parameters mean, target: included, is up
+// to the type.
+type Call struct {
+	Type string
+	// Params holds every key but type, decoded.
+	Params map[string]any
+	// Node is the call's mapping, for the positions of its parameters.
+	Node *yaml.Node
+
+	Pos     Position
+	TypePos Position
+}
+
+// ParamPos returns the position of the parameter called name, or of the
+// call when it has no such parameter.
+func (c *Call) ParamPos(name string) Position {
+	if c.Node != nil && c.Node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(c.Node.Content); i += 2 {
+			if c.Node.Content[i].Value == name {
+				return posOf(c.Node.Content[i])
+			}
+		}
+	}
+	return c.Pos
+}
+
+// Output is a named value a step extracts from its result.
+type Output struct {
+	Name string
+	// Path is a JSONPath expression.
+	Path string
+	Pos  Position
+}
+
+// Decide lists the outcomes that can occur at a step.
+type Decide struct {
+	Outcomes []Ref
+	// Timeout is zero when the step does not set one.
+	Timeout time.Duration
+	Pos     Position
+}
+
+// Outcome is a named, terminal result of a procedure.
+type Outcome struct {
+	Name        string
+	Description string
+	Default     bool
+	// Assert identifies the outcome; on the default outcome it is the
+	// procedure's final check.
+	Assert []*Call
+	// Then verifies what a non-default outcome left behind.
+	Then []*Step
+	// Implicit is set on the "success" outcome of a procedure without an
+	// outcomes block.
+	Implicit bool
+
+	Pos Position
+}
+
+// Manual is a step a person carries out.
+type Manual struct {
+	Instructions string
+	Confirm      string
+	Evidence     []Evidence
+	Timeout      time.Duration
+	// Answers map a confirmation answer to an outcome, in declaration
+	// order.
+	Answers []Answer
+	// Mutates and Destructive are nil when not given; a manual step
+	// without them counts as mutating.
+	Mutates     *bool
+	Destructive *bool
+
+	Pos Position
+}
+
+// Evidence is something a person can attach when confirming a manual step.
+type Evidence struct {
+	Type     string
+	Required bool
+	Pos      Position
+}
+
+// Answer maps a confirmation answer to an outcome.
+type Answer struct {
+	Answer  string
+	Outcome Ref
+	Pos     Position
+}
+
+// Script is a step that runs a program under the JSON stdin/stdout
+// contract.
+type Script struct {
+	// Exactly one of Run and Playwright is set.
+	Run        string
+	Playwright string
+	// Target names the node a run: script executes on.
+	Target  string
+	Session string
+	Timeout time.Duration
+	Inputs  map[string]any
+	// The safety flags are required; nil only in a definition that failed
+	// validation.
+	Idempotent  *bool
+	Mutates     *bool
+	Destructive *bool
+
+	Pos Position
+}
+
+// Capture lists what a step records for documentation and evidence.
+type Capture struct {
+	Screenshot string
+	Files      []string
+	Pos        Position
+}
+
+// Documentation controls how a step appears in generated documentation.
+type Documentation struct {
+	// Include is nil when not given, which means included.
+	Include *bool
+}
+
+// Suite groups cases, each running a procedure with inputs and an expected
+// outcome.
+type Suite struct {
+	ID          string
+	Title       string
+	Description string
+	Tags        []string
+	Cases       []*Case
+
+	Pos   Position
+	IDPos Position
+	root  *yaml.Node
+}
+
+// Case is one scenario of a suite.
+type Case struct {
+	ID        string
+	Procedure Ref
+	// Inputs are in declaration order.
+	Inputs []CaseInput
+	// Expect is nil when not given: the procedure's default outcome is
+	// expected.
+	Expect *Expect
+
+	Pos   Position
+	IDPos Position
+}
+
+// CaseInput is an input value a case gives its procedure.
+type CaseInput struct {
+	Name  string
+	Value any
+	Pos   Position
+	node  *yaml.Node
+}
+
+// Expect is what a case requires of its run.
+type Expect struct {
+	Outcome Ref
+}

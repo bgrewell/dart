@@ -1,0 +1,9 @@
+version: 1
+kind: procedure
+id: keys.duplicate
+title: A key given twice
+title: Again
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

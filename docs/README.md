@@ -11,6 +11,7 @@ and the common workflows; these pages are the complete details.
 | [Evaluation reference](evaluation.md) | Every `evaluate` check: exit codes, output matching, numeric bounds, JSON paths, timing |
 | [Setup and teardown steps](steps.md) | Every step type: commands, packages, files, templates, snapshots, checkpoints, waits; `doc:` blocks and collecting files |
 | [Command line](cli.md) | Flags, exit codes, reports, artifacts and the manifest, and CI integration |
+| [Procedures](procedures.md) | The versioned procedure and suite format (`kind: procedure`, `kind: suite`) and `dart validate` |
 
 ## Working notes
 
