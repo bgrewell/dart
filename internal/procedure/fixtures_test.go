@@ -60,6 +60,7 @@ var invalidCases = []invalidCase{
 	{"kind-typo-in-directory", 2, `unknown kind "proceedure"`, true},
 	{"kind-missing-in-directory", 1, `missing kind`, true},
 	{"version-missing-in-directory", 2, `missing version`, true},
+	{"decide-without-own-assertions.yaml", 14, `step "check" decides outcomes but has no assertions of its own`, false},
 	{"undeclared-input.yaml", 12, `{{ input.nmae }} in step "fill": the input namespace has no input "nmae"`, false},
 	{"unknown-key.yaml", 9, `unknown key "retries" in the step`, true},
 	{"unknown-namespace.yaml", 10, `unknown namespace "vars"`, false},

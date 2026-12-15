@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/bgrewell/dart/internal/procedure"
 )
 
 // Executor runs plans. The zero value is not usable; build one with
@@ -16,6 +18,7 @@ type Executor struct {
 	resolver *Resolver
 	redactor *Redactor
 	now      func() time.Time
+	sleep    func(context.Context, time.Duration) error
 	runID    string
 	files    func(stepID string) FileSink
 	started  func(*PlanStep)
@@ -29,6 +32,12 @@ type ExecutorOption func(*Executor)
 // WithClock sets the clock, for tests.
 func WithClock(now func() time.Time) ExecutorOption {
 	return func(e *Executor) { e.now = now }
+}
+
+// WithSleep sets how a polling decision point waits between rounds, for
+// tests.
+func WithSleep(sleep func(context.Context, time.Duration) error) ExecutorOption {
+	return func(e *Executor) { e.sleep = sleep }
 }
 
 // WithRunID sets the run's ID, which is otherwise made up when it starts.
@@ -60,7 +69,7 @@ func OnEvent(f func(Event)) ExecutorOption {
 // NewExecutor returns an executor that resolves references with resolver
 // and redacts everything it reports with redactor.
 func NewExecutor(resolver *Resolver, redactor *Redactor, opts ...ExecutorOption) *Executor {
-	e := &Executor{resolver: resolver, redactor: redactor, now: time.Now}
+	e := &Executor{resolver: resolver, redactor: redactor, now: time.Now, sleep: sleepContext}
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -79,10 +88,15 @@ func NewRunID(t time.Time) string {
 	return "run-" + t.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
 }
 
-// Run executes the plan's steps in order. The first step that fails or
-// errors ends the run, and the steps after it are skipped. Canceling ctx
-// stops the run with status canceled. A panic in a step ends the run with
-// status error and is reported as that step's error.
+// Run executes the plan. The main steps run in order; the first that
+// fails, errors or cannot be classified ends them, and the steps after it
+// are skipped. A decision point that reaches an outcome ends the main
+// steps too: the outcome's then: steps run, under the same rule, and the
+// run ends with that outcome. When the main steps all pass, the default
+// outcome's assertions run once, as the final check, against the last
+// step's observation, and the run ends with the default outcome.
+// Canceling ctx stops the run with status canceled. A panic in a step
+// ends the run with status error and is reported as that step's error.
 func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 	proc := plan.Procedure
 	id := e.runID
@@ -98,47 +112,94 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		Steps:     []*StepResult{},
 	}
 	e.emit(Event{Type: EventRunStarted, Status: "running"})
-	stopped, panicked := false, false
-	for _, ps := range plan.Steps {
+	var (
+		stopped, panicked bool
+		reached           *PlanOutcome
+		last              *Observation
+	)
+	run := func(ps *PlanStep) *StepResult {
 		if stopped || ctx.Err() != nil {
-			sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: StepSkipped}
-			res.Steps = append(res.Steps, sr)
-			e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status)})
-			e.notifyFinished(sr)
-			continue
+			e.skip(res, ps)
+			return nil
 		}
-		if e.started != nil {
-			e.started(ps)
-		}
-		e.emit(Event{Type: EventStepStarted, Step: ps.Step.ID, Message: e.redactor.String(ps.Step.Title)})
-		sr, p := e.runStepSafely(ctx, ps)
-		res.Steps = append(res.Steps, sr)
-		d := sr.DurationMS
-		e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status), DurationMS: &d, Message: sr.Error})
-		e.notifyFinished(sr)
+		sr, obs, p := e.runStepSafely(ctx, ps)
+		e.finish(res, sr)
+		panicked = panicked || p
 		if sr.Status != StepPassed {
 			stopped = true
 		}
-		panicked = panicked || p
+		last = obs
+		return sr
+	}
+	for _, ps := range plan.Steps {
+		sr := run(ps)
+		if sr == nil {
+			continue
+		}
+		switch d := sr.Decision; {
+		case d == nil:
+		case sr.Status == StepPassed && d.Result == DecisionOutcome:
+			reached = plan.Outcomes[d.Outcome]
+			res.Decision = &RunDecision{Result: DecisionOutcome, Step: sr.ID, Outcome: d.Outcome}
+			stopped = true
+		case d.Result == DecisionUnclassified || d.Result == DecisionAmbiguous || d.Result == DecisionError:
+			res.Decision = &RunDecision{Result: d.Result, Step: sr.ID, Message: sr.Error}
+		}
+	}
+	switch {
+	case reached != nil:
+		res.Outcome = reached.Outcome.Name
+		stopped = false
+		for _, ps := range reached.Then {
+			run(ps)
+		}
+	case !stopped && ctx.Err() == nil && plan.Default != nil:
+		res.Outcome = plan.Default.Outcome.Name
+		res.Decision = &RunDecision{Result: DecisionCompleted, Outcome: res.Outcome}
+		res.Assertions = e.finalCheck(plan.Default, last)
+		e.emit(Event{Type: EventOutcomeReached, Outcome: res.Outcome})
 	}
 	res.Ended = e.now()
 	res.DurationMS = res.Ended.Sub(res.Started).Milliseconds()
 	res.Status = runStatus(ctx, res)
-	if res.Status == RunPassed {
-		if o := proc.DefaultOutcome(); o != nil {
-			res.Outcome = o.Name
-		}
-	}
 	switch {
 	case res.Status == RunCanceled:
 		res.Error = "the run was canceled"
 	case panicked:
 		res.Error = "the run stopped on an internal error"
 		res.Interrupted = true
+	case res.Decision != nil && res.Decision.Message != "":
+		res.Error = res.Decision.Message
 	}
 	d := res.DurationMS
-	e.emit(Event{Type: EventRunFinished, Status: string(res.Status), DurationMS: &d, Message: res.Error})
+	e.emit(Event{Type: EventRunFinished, Status: string(res.Status), DurationMS: &d, Message: res.Error, Outcome: res.Outcome})
 	return res
+}
+
+// skip records a step that does not run.
+func (e *Executor) skip(res *RunResult, ps *PlanStep) {
+	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Outcome: ps.Outcome, Status: StepSkipped}
+	res.Steps = append(res.Steps, sr)
+	e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status), Outcome: sr.Outcome})
+	e.notifyFinished(sr)
+}
+
+// finish records a step that ran.
+func (e *Executor) finish(res *RunResult, sr *StepResult) {
+	res.Steps = append(res.Steps, sr)
+	d := sr.DurationMS
+	e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status), DurationMS: &d, Message: sr.Error, Outcome: sr.Outcome})
+	e.notifyFinished(sr)
+}
+
+// finalCheck runs the default outcome's assertions against the last main
+// step's observation.
+func (e *Executor) finalCheck(po *PlanOutcome, obs *Observation) []*AssertionResult {
+	set := e.evalSet(po.Outcome.Name, po.Outcome.Assert, po.Asserts, nil, obs)
+	for _, r := range set.Assertions {
+		e.emitAssertion("", r)
+	}
+	return set.Assertions
 }
 
 func (e *Executor) emit(ev Event) {
@@ -148,17 +209,22 @@ func (e *Executor) emit(ev Event) {
 }
 
 // runStepSafely runs a step, turning a panic into a step error.
-func (e *Executor) runStepSafely(ctx context.Context, ps *PlanStep) (sr *StepResult, panicked bool) {
+func (e *Executor) runStepSafely(ctx context.Context, ps *PlanStep) (sr *StepResult, obs *Observation, panicked bool) {
 	start := e.now()
 	defer func() {
 		if p := recover(); p != nil {
-			sr = &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: StepError,
+			sr = &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Outcome: ps.Outcome, Status: StepError,
 				Error:      e.redactor.String(fmt.Sprintf("internal error: %v", p)),
 				DurationMS: e.now().Sub(start).Milliseconds()}
-			panicked = true
+			obs, panicked = nil, true
 		}
 	}()
-	return e.runStep(ctx, ps), false
+	if e.started != nil {
+		e.started(ps)
+	}
+	e.emit(Event{Type: EventStepStarted, Step: ps.Step.ID, Message: e.redactor.String(ps.Step.Title), Outcome: ps.Outcome})
+	sr, obs = e.runStep(ctx, ps)
+	return sr, obs, false
 }
 
 func (e *Executor) notifyFinished(sr *StepResult) {
@@ -167,28 +233,47 @@ func (e *Executor) notifyFinished(sr *StepResult) {
 	}
 }
 
-// runStatus derives the run status from its steps: canceled, then error,
-// then failed, else passed.
+// runStatus derives the run status: canceled, then error, then
+// unclassified, then failed, else passed. The default outcome's final
+// check counts like a step's assertions.
 func runStatus(ctx context.Context, res *RunResult) RunStatus {
 	if ctx.Err() != nil {
 		return RunCanceled
 	}
 	status := RunPassed
+	worse := func(s RunStatus) {
+		rank := map[RunStatus]int{RunPassed: 0, RunFailed: 1, RunUnclassified: 2, RunError: 3}
+		if rank[s] > rank[status] {
+			status = s
+		}
+	}
 	for _, s := range res.Steps {
 		switch s.Status {
 		case StepError:
-			return RunError
+			worse(RunError)
+		case StepUnclassified:
+			worse(RunUnclassified)
 		case StepFailed:
-			status = RunFailed
+			worse(RunFailed)
+		}
+	}
+	for _, a := range res.Assertions {
+		switch a.Status {
+		case StepError:
+			worse(RunError)
+		case StepFailed:
+			worse(RunFailed)
 		}
 	}
 	return status
 }
 
-// runStep runs one step: its action, its assertions, then its outputs.
-func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
+// runStep runs one step: its action, its assertions or decision, then
+// its outputs. It returns the action's observation, for the default
+// outcome's final check.
+func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Observation) {
 	start := e.now()
-	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title}
+	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Outcome: ps.Outcome}
 	defer func() { sr.DurationMS = e.now().Sub(start).Milliseconds() }()
 
 	call := ps.Step.Action
@@ -198,7 +283,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 	if err != nil {
 		e.stepError(sr, ar, fmt.Errorf("resolving the action's parameters: %w", err))
 		e.emitAction(ps, ar)
-		return sr
+		return sr, nil
 	}
 	step := StepContext{StepID: ps.Step.ID}
 	if ps.Step.Capture != nil {
@@ -206,7 +291,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 		if err != nil {
 			e.stepError(sr, ar, fmt.Errorf("resolving capture.files: %w", err))
 			e.emitAction(ps, ar)
-			return sr
+			return sr, nil
 		}
 		step.Capture = patterns
 	}
@@ -223,63 +308,62 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 		}
 		e.stepError(sr, ar, err)
 		e.emitAction(ps, ar)
-		return sr
+		return sr, obs
 	}
 	ar.Status = StepPassed
 	e.emitAction(ps, ar)
 
-	sr.Status = StepPassed
-	if ps.implicit && ps.Action.Implicit != nil {
-		r := e.assertionResult(-1, ps.Action.ImplicitType, ps.Action.Implicit(obs))
-		r.Implicit = true
-		sr.Assertions = append(sr.Assertions, r)
-		e.emitAssertion(ps, r)
-		if r.Status != StepPassed {
-			sr.Status = StepFailed
+	var outputs map[string]any
+	var outputsErr error
+	if len(ps.Decide) > 0 {
+		// The outcomes a step decides can read its outputs, so they are
+		// extracted first. An outcome's observation may not hold them:
+		// failing to extract them is an error only on the happy path.
+		outputs, outputsErr = extractOutputs(ps, obs)
+		if outputsErr == nil && len(outputs) > 0 {
+			e.resolver.SetOutputs(ps.Step.ID, outputs)
 		}
-	}
-	for i, call := range ps.Step.Assert {
-		var v Verdict
-		params, err := e.resolver.ResolveParams(call.Params)
-		if err != nil {
-			v = Verdict{Err: fmt.Errorf("resolving parameters: %w", err)}
-		} else {
-			v = ps.Asserts[i].Eval(obs, params)
+		e.decide(ctx, ps, sr, obs)
+		if sr.Decision.Result == DecisionOutcome {
+			outputsErr = nil
 		}
-		r := e.assertionResult(i, call.Type, v)
-		sr.Assertions = append(sr.Assertions, r)
-		e.emitAssertion(ps, r)
-		switch {
-		case r.Status == StepError:
-			sr.Status = StepError
-		case r.Status == StepFailed && sr.Status == StepPassed:
-			sr.Status = StepFailed
+	} else {
+		set := e.evalSet(SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs)
+		sr.Assertions = set.Assertions
+		for _, r := range set.Assertions {
+			e.emitAssertion(ps.Step.ID, r)
 		}
+		sr.Status = setStatus(set)
 	}
 	if obs != nil && obs.CaptureMissed != "" {
 		r := &AssertionResult{Index: -1, Type: CaptureCheck, Status: StepFailed,
 			Expected: "every capture.files pattern matches a file", Actual: "no match",
 			Message: e.redactor.String(obs.CaptureMissed)}
 		sr.Assertions = append(sr.Assertions, r)
-		e.emitAssertion(ps, r)
+		e.emitAssertion(ps.Step.ID, r)
 		if sr.Status == StepPassed {
 			sr.Status = StepFailed
 		}
 	}
 	if sr.Status != StepPassed {
-		return sr
+		return sr, obs
 	}
-	outputs, err := extractOutputs(ps, obs)
-	if err != nil {
+	if len(ps.Decide) == 0 {
+		outputs, outputsErr = extractOutputs(ps, obs)
+	}
+	if outputsErr != nil {
 		sr.Status = StepError
-		sr.Error = e.redactor.String(err.Error())
-		return sr
+		sr.Error = e.redactor.String(outputsErr.Error())
+		return sr, obs
 	}
 	if len(outputs) > 0 {
 		e.resolver.SetOutputs(ps.Step.ID, outputs)
 		redacted, _ := e.redactor.Value(anyMap(outputs)).(map[string]any)
 		sr.Outputs = redacted
 		for _, o := range ps.Outputs {
+			if _, ok := redacted[o.Name]; !ok {
+				continue
+			}
 			ev := Event{Type: EventOutputExtracted, Step: ps.Step.ID, Output: o.Name}
 			if data, err := json.Marshal(redacted[o.Name]); err == nil && len(data) <= maxEventValue {
 				ev.Value, ev.HasValue = redacted[o.Name], true
@@ -287,7 +371,68 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 			e.emit(ev)
 		}
 	}
-	return sr
+	return sr, obs
+}
+
+// implicitCheck is the step's action's implicit check, or nil when it has
+// none or an assertion turns it off.
+func (ps *PlanStep) implicitCheck() *Action {
+	if ps.implicit && ps.Action != nil && ps.Action.Implicit != nil {
+		return ps.Action
+	}
+	return nil
+}
+
+// evalSet evaluates a set of assertions against obs: the step's own,
+// with its action's implicit check when implicit is not nil, or an
+// outcome's. Its results are tagged with the outcome they belong to.
+func (e *Executor) evalSet(name string, calls []*procedure.Call, asserts []*Assertion, implicit *Action, obs *Observation) SetEvaluation {
+	set := SetEvaluation{Set: name, Passed: true, Assertions: []*AssertionResult{}}
+	outcome := name
+	if name == SetHappyPath {
+		outcome = ""
+	}
+	add := func(r *AssertionResult) {
+		r.Outcome = outcome
+		set.Assertions = append(set.Assertions, r)
+		if r.Status != StepPassed {
+			set.Passed = false
+		}
+	}
+	if implicit != nil {
+		r := e.assertionResult(-1, implicit.ImplicitType, implicit.Implicit(obs))
+		r.Implicit = true
+		add(r)
+	}
+	for i, call := range calls {
+		var v Verdict
+		params, err := e.resolver.ResolveParams(call.Params)
+		switch {
+		case err != nil:
+			v = Verdict{Err: fmt.Errorf("resolving parameters: %w", err)}
+		case asserts[i] == nil:
+			v = Verdict{Err: fmt.Errorf("assertion type %s is not available", call.Type)}
+		default:
+			v = asserts[i].Eval(obs, params)
+		}
+		add(e.assertionResult(i, call.Type, v))
+	}
+	return set
+}
+
+// setStatus is the status a set's results give a step: error when one
+// errored, else failed when one failed, else passed.
+func setStatus(set SetEvaluation) StepStatus {
+	status := StepPassed
+	for _, r := range set.Assertions {
+		switch r.Status {
+		case StepError:
+			return StepError
+		case StepFailed:
+			status = StepFailed
+		}
+	}
+	return status
 }
 
 // capturePatterns resolves the references in a step's capture.files
@@ -315,13 +460,13 @@ func (e *Executor) emitAction(ps *PlanStep, ar *ActionResult) {
 	e.emit(Event{Type: EventActionCompleted, Step: ps.Step.ID, Action: ar.Type, Status: string(ar.Status), DurationMS: &d, Message: ar.Error})
 }
 
-func (e *Executor) emitAssertion(ps *PlanStep, r *AssertionResult) {
+func (e *Executor) emitAssertion(step string, r *AssertionResult) {
 	i := r.Index
 	msg := r.Message
 	if r.Status == StepFailed && msg == "" {
 		msg = fmt.Sprintf("expected %s, got %s", r.Expected, r.Actual)
 	}
-	e.emit(Event{Type: EventAssertionCompleted, Step: ps.Step.ID, Assertion: r.Type, Index: &i, Implicit: r.Implicit, Status: string(r.Status), Message: msg})
+	e.emit(Event{Type: EventAssertionCompleted, Step: step, Assertion: r.Type, Index: &i, Implicit: r.Implicit, Status: string(r.Status), Message: msg, Outcome: r.Outcome})
 }
 
 func (e *Executor) stepError(sr *StepResult, ar *ActionResult, err error) {

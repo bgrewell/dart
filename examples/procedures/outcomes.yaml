@@ -1,0 +1,79 @@
+# A procedure with outcomes: creating a deployment either works or hits
+# the deployment limit, and each is a result the procedure names.
+#
+# Deployments are files in a directory, which a web server serves as the
+# "API". In one terminal:
+#
+#   mkdir -p /tmp/dart-deployments
+#   python3 -m http.server 8000 --directory /tmp/dart-deployments
+#
+# and in another:
+#
+#   dart run examples/procedures/outcomes.yaml \
+#     --env-value api_url=http://localhost:8000 --input name=campus
+#
+#   dart run examples/procedures/outcomes.yaml \
+#     --env-value api_url=http://localhost:8000 --input name=branch \
+#     --input limit=0 --expect-outcome quota-exceeded
+version: 1
+kind: procedure
+
+id: examples.outcomes
+title: Create a deployment within the deployment limit
+description: >
+  Creates a deployment unless the limit is reached. Created, it must be
+  served by the API; refused, nothing may be left behind.
+
+inputs:
+  name: { type: string, description: The deployment to create, example: campus }
+  dir: { type: string, description: Where deployments are kept, default: /tmp/dart-deployments }
+  limit: { type: integer, description: How many deployments are allowed, default: 100 }
+
+outcomes:
+  created:
+    default: true
+    # The final check, run once against the last step's response
+    assert:
+      - type: json.contains
+        path: "$.name"
+        value: "{{input.name}}"
+  quota-exceeded:
+    assert:
+      - type: cli.contains
+        value: deployment limit reached
+    then:
+      - id: no-partial-deployment
+        title: Confirm no partial deployment was left behind
+        action:
+          type: cli.exec
+          command: 'test ! -e "{{input.dir}}/{{input.name}}"'
+
+steps:
+  - id: create
+    title: Create the deployment
+    action:
+      type: cli.exec
+      command: |
+        mkdir -p "{{input.dir}}"
+        if [ "$(ls "{{input.dir}}" | wc -l)" -ge {{input.limit}} ]; then
+          echo "deployment limit reached"
+          exit 1
+        fi
+        echo '{"name": "{{input.name}}"}' > "{{input.dir}}/{{input.name}}"
+        echo "created {{input.name}}"
+    # Either the deployment is created (the step's own assertions) or
+    # the limit was reached (quota-exceeded); anything else is
+    # unclassified
+    decide: [quota-exceeded]
+    assert:
+      - type: cli.contains
+        value: created
+
+  - id: verify
+    title: Check the API serves the deployment
+    action:
+      type: http.request
+      url: "{{env.api_url}}/{{input.name}}"
+    assert:
+      - type: http.status
+        value: 200

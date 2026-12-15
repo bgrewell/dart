@@ -118,7 +118,7 @@ func TestLookupSubcommand(t *testing.T) {
 		{"-c", false},
 		{"suite.yaml", false},
 		{"run", true},
-		{"test", false},
+		{"test", true},
 	} {
 		_, ok := lookupSubcommand(tt.arg)
 		assert.Equal(t, tt.want, ok, tt.arg)

@@ -128,7 +128,7 @@ steps:
 			want: []string{`p.yaml:7:3: warning: outcome "spare" is never reached: no step's decide lists it`},
 		},
 		{
-			name: "an action step that decides without assertions of its own is a warning",
+			name: "an action step that decides without assertions of its own is an error",
 			src: procedureWith(`outcomes:
   ok: { default: true }
   full: { assert: [{ type: browser.visible }] }
@@ -138,7 +138,7 @@ steps:
     action: { type: browser.click }
     decide: [full]
 `),
-			want: []string{`p.yaml:12:13: warning: step "a" decides outcomes but has no assertions of its own: with nothing to wait for, the happy path matches at once and the outcomes are never reached`},
+			want: []string{`p.yaml:12:13: error: step "a" decides outcomes but has no assertions of its own: its assertions define the happy path, which DART tells apart from the outcomes it decides`},
 		},
 		{
 			name: "an outcome identical to the step's own assertions is ambiguous",

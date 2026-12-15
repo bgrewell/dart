@@ -107,6 +107,13 @@ type Assertion struct {
 	Eval     AssertionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// Live is set on an assertion that reads the system rather than the
+	// step's observation, such as one that looks at a browser page, so
+	// evaluating it again can give another answer. A decision point with a
+	// live assertion polls until one set passes or it times out; one
+	// without decides in a single round. No Phase 1 assertion is live, so
+	// Phase 1 decision points are single-shot.
+	Live bool
 }
 
 // Verdict is the result of judging an observation.
