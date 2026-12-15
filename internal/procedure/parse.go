@@ -70,24 +70,25 @@ func Parse(path string, data []byte) (*Document, Issues) {
 	return doc, issues
 }
 
-// peekKind returns the kind a file declares, without reporting anything,
-// so a directory walk can skip files that are not definitions.
-func peekKind(data []byte) (Kind, bool) {
+// peekKind returns the kind a file declares, and whether its version is
+// the integer this package reads, without reporting anything, so a
+// directory walk can tell definitions from other YAML.
+func peekKind(data []byte) (kind Kind, hasKind, versionOne bool) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil || len(root.Content) == 0 {
-		return "", false
+		return "", false, false
 	}
 	n := resolve(root.Content[0])
 	if n.Kind != yaml.MappingNode {
-		return "", false
+		return "", false, false
 	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == "kind" {
-			v := resolve(n.Content[i+1])
-			return Kind(v.Value), v.Kind == yaml.ScalarNode
-		}
+	if v := lookup(n, "kind"); v != nil && v.Kind == yaml.ScalarNode {
+		kind, hasKind = Kind(v.Value), true
 	}
-	return "", false
+	if v := lookup(n, "version"); v != nil {
+		versionOne = v.Kind == yaml.ScalarNode && v.Tag == "!!int" && v.Value == strconv.Itoa(Version)
+	}
+	return kind, hasKind, versionOne
 }
 
 type parser struct {
@@ -196,7 +197,11 @@ func (p *parser) syntaxError(err error) {
 func (p *parser) header(root *yaml.Node) (Kind, bool) {
 	kindNode, versionNode := lookup(root, "kind"), lookup(root, "version")
 	if kindNode == nil {
-		p.errorf(posOf(root), "missing kind: a definition declares kind: procedure or kind: suite")
+		at := posOf(root)
+		if versionNode != nil {
+			at = posOf(versionNode)
+		}
+		p.errorf(at, "missing kind: a definition declares kind: procedure or kind: suite")
 		return "", false
 	}
 	kindStr, ok := p.str(kindNode, "kind")
@@ -215,7 +220,7 @@ func (p *parser) header(root *yaml.Node) (Kind, bool) {
 	}
 	switch {
 	case versionNode == nil:
-		p.errorf(posOf(root), "missing version: this DART reads version: %d", Version)
+		p.errorf(posOf(kindNode), "missing version: this DART reads version: %d", Version)
 		return "", false
 	case versionNode.Tag != "!!int":
 		p.errorf(posOf(versionNode), "version must be the number %d", Version)
@@ -244,10 +249,11 @@ func (p *parser) procedure(root *yaml.Node) *Procedure {
 	if n := f.val["defaults"]; n != nil {
 		df := p.mapping(n, "defaults", defaultsKeys)
 		if d := df.val["decide_timeout"]; d != nil {
-			proc.Defaults.DecideTimeout, _ = p.duration(d, "defaults.decide_timeout")
+			proc.Defaults.DecideTimeout, _ = p.duration(d, "defaults.decide_timeout", "")
 		}
 	}
 	if n := f.val["outcomes"]; n != nil {
+		proc.OutcomesPos = posOf(f.key["outcomes"])
 		proc.Outcomes = p.outcomes(n)
 	} else {
 		proc.Outcomes = []*Outcome{{Name: DefaultOutcomeName, Default: true, Implicit: true, Pos: proc.Pos}}
@@ -332,7 +338,7 @@ func (p *parser) suiteCase(n *yaml.Node) *Case {
 				c.Expect = &Expect{Outcome: Ref{Value: v, Pos: posOf(on)}}
 			}
 		} else if ef.val != nil {
-			p.errorf(posOf(en), "expect of %s is missing outcome", what)
+			p.errorf(posOf(f.key["expect"]), "expect of %s is missing outcome", what)
 		}
 	}
 	return c
@@ -373,7 +379,7 @@ func (p *parser) input(name string, key, n *yaml.Node) *Input {
 			}
 		}
 	} else {
-		p.errorf(posOf(n), "%s is missing type", what)
+		p.errorf(posOf(key), "%s is missing type", what)
 	}
 	in.Description = p.optStr(f, "description")
 	typed := in.Type != ""
@@ -607,13 +613,13 @@ func (p *parser) step(n *yaml.Node, then bool) *Step {
 		p.errorf(posOf(n), "%s needs one of action, manual or script", what)
 	}
 	if an := f.val["action"]; an != nil {
-		s.Action = p.call(an, "the action of "+what, "action")
+		s.Action = p.call(an, "the action of "+what, "action", f.key["action"])
 	}
 	if mn := f.val["manual"]; mn != nil {
-		s.Manual = p.manual(mn, what)
+		s.Manual = p.manual(mn, f.key["manual"], what)
 	}
 	if sn := f.val["script"]; sn != nil {
-		s.Script = p.script(sn, what)
+		s.Script = p.script(sn, f.key["script"], what)
 	}
 	if an := f.val["assert"]; an != nil {
 		s.Assert = p.calls(an, "assert of "+what, "assertion")
@@ -622,7 +628,7 @@ func (p *parser) step(n *yaml.Node, then bool) *Step {
 		if then {
 			p.errorf(posOf(f.key["decide"]), "%s is a then: step and cannot decide: an outcome ends the run, so its steps cannot lead to another", what)
 		} else {
-			s.Decide = p.decide(dn, what)
+			s.Decide = p.decide(dn, f.key["decide"], what)
 		}
 	}
 	if on := f.val["outputs"]; on != nil {
@@ -651,7 +657,7 @@ func (p *parser) calls(n *yaml.Node, what, noun string) []*Call {
 	}
 	var calls []*Call
 	for _, item := range n.Content {
-		if c := p.call(item, "an "+noun+" in "+what, noun); c != nil {
+		if c := p.call(item, "an "+noun+" in "+what, noun, nil); c != nil {
 			calls = append(calls, c)
 		}
 	}
@@ -659,7 +665,10 @@ func (p *parser) calls(n *yaml.Node, what, noun string) []*Call {
 }
 
 // call reads an action or an assertion: a type and its parameters.
-func (p *parser) call(n *yaml.Node, what, noun string) *Call {
+// call reads an action or an assertion: a type and its parameters. A
+// missing type is reported at at, the key the call hangs from, when it has
+// one.
+func (p *parser) call(n *yaml.Node, what, noun string, at *yaml.Node) *Call {
 	n = resolve(n)
 	if n.Kind != yaml.MappingNode {
 		p.errorf(posOf(n), "%s must be a mapping with a type, such as {type: http.request, ...}", what)
@@ -682,12 +691,16 @@ func (p *parser) call(n *yaml.Node, what, noun string) *Call {
 		c.Params[k.Value] = decode(v)
 	}
 	if c.TypePos == (Position{}) {
-		p.errorf(posOf(n), "%s is missing type", what)
+		missingAt := posOf(n)
+		if at != nil {
+			missingAt = posOf(at)
+		}
+		p.errorf(missingAt, "%s is missing type", what)
 	}
 	return c
 }
 
-func (p *parser) decide(n *yaml.Node, what string) *Decide {
+func (p *parser) decide(n, key *yaml.Node, what string) *Decide {
 	n = resolve(n)
 	d := &Decide{Pos: posOf(n)}
 	list := n
@@ -695,11 +708,11 @@ func (p *parser) decide(n *yaml.Node, what string) *Decide {
 		f := p.mapping(n, "decide of "+what, decideKeys)
 		list = f.val["outcomes"]
 		if list == nil {
-			p.errorf(posOf(n), "decide of %s is missing outcomes", what)
+			p.errorf(posOf(key), "decide of %s is missing outcomes", what)
 			return d
 		}
 		if tn := f.val["timeout"]; tn != nil {
-			d.Timeout, _ = p.duration(tn, "decide.timeout of "+what)
+			d.Timeout, _ = p.duration(tn, "decide.timeout", " of "+what)
 		}
 	} else if n.Kind != yaml.SequenceNode {
 		p.errorf(posOf(n), "decide of %s must be a list of outcomes, or {outcomes: [...], timeout: 30s}", what)
@@ -756,16 +769,16 @@ func (p *parser) capture(n *yaml.Node, what string) *Capture {
 	return c
 }
 
-func (p *parser) manual(n *yaml.Node, what string) *Manual {
+func (p *parser) manual(n, key *yaml.Node, what string) *Manual {
 	f := p.mapping(n, "manual of "+what, manualKeys)
 	m := &Manual{Pos: posOf(n)}
 	if f.val == nil {
 		return m
 	}
-	m.Instructions = p.requiredStr(f, n, "instructions", "manual of "+what)
+	m.Instructions = p.requiredStr(f, key, "instructions", "manual of "+what)
 	m.Confirm = p.optStr(f, "confirm")
 	if tn := f.val["timeout"]; tn != nil {
-		m.Timeout, _ = p.duration(tn, "manual.timeout of "+what)
+		m.Timeout, _ = p.duration(tn, "manual.timeout", " of "+what)
 	}
 	if en := f.val["evidence"]; en != nil {
 		en = resolve(en)
@@ -808,7 +821,7 @@ func (p *parser) manual(n *yaml.Node, what string) *Manual {
 	return m
 }
 
-func (p *parser) script(n *yaml.Node, what string) *Script {
+func (p *parser) script(n, key *yaml.Node, what string) *Script {
 	f := p.mapping(n, "script of "+what, scriptKeys)
 	s := &Script{Pos: posOf(n)}
 	if f.val == nil {
@@ -820,12 +833,12 @@ func (p *parser) script(n *yaml.Node, what string) *Script {
 	case hasRun && f.val["playwright"] != nil:
 		p.errorf(posOf(f.key["playwright"]), "script of %s has both run and playwright: give exactly one", what)
 	case !hasRun && f.val["playwright"] == nil:
-		p.errorf(posOf(n), "script of %s needs run or playwright", what)
+		p.errorf(posOf(key), "script of %s needs run or playwright", what)
 	}
 	s.Target = p.optStr(f, "target")
 	s.Session = p.optStr(f, "session")
 	if tn := f.val["timeout"]; tn != nil {
-		s.Timeout, _ = p.duration(tn, "script.timeout of "+what)
+		s.Timeout, _ = p.duration(tn, "script.timeout", " of "+what)
 	}
 	if in := f.val["inputs"]; in != nil {
 		in = resolve(in)
@@ -847,7 +860,7 @@ func (p *parser) script(n *yaml.Node, what string) *Script {
 		val  *bool
 	}{{"idempotent", s.Idempotent}, {"mutates", s.Mutates}, {"destructive", s.Destructive}} {
 		if flag.val == nil && f.val[flag.name] == nil {
-			p.errorf(posOf(n), "script of %s is missing the safety flag %s: script steps declare idempotent, mutates and destructive, as DART cannot infer them", what, flag.name)
+			p.errorf(posOf(key), "script of %s is missing the safety flag %s: script steps declare idempotent, mutates and destructive, as DART cannot infer them", what, flag.name)
 		}
 	}
 	return s
@@ -926,24 +939,26 @@ func (p *parser) boolean(n *yaml.Node, what string) (bool, bool) {
 	return n.Value == "true", true
 }
 
-// duration reads a positive Go duration such as 30s, 15m or 2h.
-func (p *parser) duration(n *yaml.Node, what string) (time.Duration, bool) {
+// duration reads a positive Go duration such as 30s, 15m or 2h. field
+// names the key, such as script.timeout, and of the step it belongs to,
+// such as ` of step "s"`, or is empty.
+func (p *parser) duration(n *yaml.Node, field, of string) (time.Duration, bool) {
 	n = resolve(n)
 	if n.Kind == yaml.ScalarNode && (n.Tag == "!!int" || n.Tag == "!!float") {
-		p.errorf(posOf(n), "%s %s has no unit: use a duration such as %ss, %sm or %sh", what, n.Value, n.Value, n.Value, n.Value)
+		p.errorf(posOf(n), "%s %q%s has no unit: use a duration such as %ss, %sm or %sh", field, n.Value, of, n.Value, n.Value, n.Value)
 		return 0, false
 	}
-	s, ok := p.str(n, what)
+	s, ok := p.str(n, field+of)
 	if !ok {
 		return 0, false
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
-		p.errorf(posOf(n), "%s %q is not a duration: use a number and a unit, such as 30s, 15m or 2h", what, s)
+		p.errorf(posOf(n), "%s %q%s is not a duration: use a number and a unit, such as 30s, 15m or 2h", field, s, of)
 		return 0, false
 	}
 	if d <= 0 {
-		p.errorf(posOf(n), "%s must be longer than zero", what)
+		p.errorf(posOf(n), "%s %q%s must be longer than zero", field, s, of)
 		return 0, false
 	}
 	return d, true

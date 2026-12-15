@@ -50,6 +50,11 @@ func schemaErrors(t *testing.T, s *jsonschema.Schema, path string) map[string]er
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		require.NoError(t, err)
+		// Only what dart validate reads as a definition, not the other
+		// YAML that shares a directory with it
+		if kind, _, versionOne := peekKind(data); !versionOne && kind != KindProcedure && kind != KindSuite && kind != KindEnvironment {
+			continue
+		}
 		var v any
 		if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&v); err != nil {
 			// Such as a duplicate key, which a YAML-to-JSON load refuses
@@ -68,10 +73,11 @@ func schemaErrors(t *testing.T, s *jsonschema.Schema, path string) map[string]er
 	return failures
 }
 
-// The schema accepts everything the parser accepts in the plan's examples.
+// The schema accepts the plan's examples and the other valid fixtures.
 func TestSchemaAcceptsThePlanExamples(t *testing.T) {
 	s := compileSchema(t)
 	assert.Empty(t, schemaErrors(t, s, "testdata/plan"))
+	assert.Empty(t, schemaErrors(t, s, "testdata/valid"))
 }
 
 // The schema rejects the structural mistakes the parser rejects, and

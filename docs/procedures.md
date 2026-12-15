@@ -24,10 +24,12 @@ dart validate --format json ./procedures
 ```
 
 - **Directories:** in a directory, `dart validate` reads every `*.yaml` and
-  `*.yml` file that declares `kind: procedure` or `kind: suite`. Other YAML
-  files, such as legacy suites, are skipped. Hidden directories are skipped.
-  An empty file is skipped with a warning. A directory with no definitions
-  at all gives the warning "no procedures or suites found".
+  `*.yml` file that declares `kind: procedure` or `kind: suite`, or that has
+  `version: 1`, so a misspelt or missing kind is reported rather than
+  skipped. Other YAML files are skipped: legacy suites, compose files
+  (`version: "3"`) and Kubernetes manifests. Hidden directories are
+  skipped. An empty file is skipped with a warning. A directory with no
+  definitions at all gives the warning "no procedures or suites found".
 - **Files:** a file named on the command line must be a procedure or a
   suite.
 - **Only the paths given are read.** A suite whose procedures live in
@@ -267,6 +269,21 @@ inside the braces are allowed.
   it in the same outcome.
 
 Any other namespace is an error.
+
+### Literal `{{`
+
+Every `{{` starts a reference that runs to the next `}}`, and a `{{` with
+no `}}` after it is an error. To write a literal `{{`, such as in a Docker
+or other Go template, use `\{{`:
+
+```yaml
+command: docker inspect -f '\{{.State.Running}}' web    # plain or single-quoted: \{{
+command: "docker ps --format \\{{.Names}}"               # double-quoted YAML: \\{{
+```
+
+The three characters `\{{` are always the escape; backslashes themselves are
+not escaped, so `\\{{x}}` is a literal `\` followed by a literal `{{x}}`. A
+`}}` on its own is plain text.
 
 In this format, `env.*` means the environment definition. In legacy suites
 it means the process environment, so procedures use `os.*` for that.

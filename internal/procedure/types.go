@@ -108,7 +108,9 @@ type Procedure struct {
 
 	Pos   Position
 	IDPos Position
-	root  *yaml.Node
+	// OutcomesPos is where the outcomes block is, when there is one.
+	OutcomesPos Position
+	root        *yaml.Node
 }
 
 // Input returns the declared input called name, or nil.

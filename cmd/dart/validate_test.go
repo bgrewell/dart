@@ -35,7 +35,7 @@ func TestRunValidate(t *testing.T) {
 			args:     []string{procedureTestdata + "invalid/zero-duration.yaml", "--format", "text"},
 			wantCode: exitcode.Usage,
 			wantStdout: []string{
-				`invalid/zero-duration.yaml:10:16: error: script.timeout of step "wait" must be longer than zero`,
+				`invalid/zero-duration.yaml:10:16: error: script.timeout "0s" of step "wait" must be longer than zero`,
 				"invalid: 1 procedure, 0 suites; 1 error, 0 warnings",
 			},
 		},

@@ -125,7 +125,7 @@ func (v *procValidator) outcomes() {
 	switch {
 	case len(v.proc.Outcomes) == 0:
 	case len(defaults) == 0:
-		v.errorf(v.proc.Outcomes[0].Pos, "no outcome is the default: mark exactly one outcome default: true, the one reached when the procedure runs to the end")
+		v.errorf(v.proc.OutcomesPos, "no outcome is the default: mark exactly one outcome default: true, the one reached when the procedure runs to the end")
 	case len(defaults) > 1:
 		for _, o := range defaults[1:] {
 			v.errorf(o.Pos, "outcome %q is a second default (%q is one already): exactly one outcome is the default", o.Name, defaults[0].Name)

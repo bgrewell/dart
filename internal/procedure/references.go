@@ -1,6 +1,7 @@
 package procedure
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 
@@ -17,9 +18,6 @@ import (
 var namespaces = []string{"input", "env", "secret", "os", "steps"}
 
 var (
-	// referencePattern finds {{...}} references; whitespace inside the
-	// braces is allowed.
-	referencePattern = regexp.MustCompile(`\{\{(.*?)\}\}`)
 	// namespacedPattern is a reference with a namespace and a name.
 	namespacedPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)(?:\.(\S+))?$`)
 )
@@ -132,11 +130,20 @@ func scanNode(r reporter, n *yaml.Node, scope refScope, depth int) {
 		if !strings.Contains(n.Value, "{{") {
 			return
 		}
-		for _, m := range referencePattern.FindAllStringSubmatchIndex(n.Value, -1) {
-			ref := n.Value[m[0]:m[1]]
-			expr := strings.TrimSpace(n.Value[m[2]:m[3]])
-			if msg := checkReference(expr, scope); msg != "" {
-				r.errorf(referencePos(n, m[0]), "%s in %s: %s", ref, scope.where, msg)
+		parts, err := ParseTemplate(n.Value)
+		if err != nil {
+			var te *TemplateError
+			if errors.As(err, &te) {
+				r.errorf(referencePos(n, te.Offset), "%s in %s", te.Message, scope.where)
+			}
+			return
+		}
+		for _, part := range parts {
+			if !part.IsRef {
+				continue
+			}
+			if msg := checkReference(part.Ref, scope); msg != "" {
+				r.errorf(referencePos(n, part.Offset), "%s in %s: %s", part.Raw, scope.where, msg)
 			}
 		}
 	}
@@ -164,14 +171,14 @@ func referencePos(n *yaml.Node, offset int) Position {
 func checkReference(expr string, scope refScope) string {
 	m := namespacedPattern.FindStringSubmatch(expr)
 	if m == nil {
-		return "not a reference: use {{namespace.name}}, where the namespace is " + strings.Join(namespaces, ", ")
+		return "not a reference: use {{namespace.name}}, where the namespace is " + strings.Join(namespaces, ", ") + " " + EscapeHint
 	}
 	ns, rest := m[1], m[2]
 	if !contains(namespaces, ns) {
-		return "unknown namespace " + quote(ns) + ": use " + strings.Join(namespaces, ", ")
+		return "unknown namespace " + quote(ns) + ": use " + strings.Join(namespaces, ", ") + " " + EscapeHint
 	}
 	if rest == "" {
-		return "the " + ns + " namespace needs a name, as in {{" + ns + ".name}}"
+		return "the " + ns + " namespace needs a name, as in {{" + ns + ".name}} " + EscapeHint
 	}
 	switch ns {
 	case "input":

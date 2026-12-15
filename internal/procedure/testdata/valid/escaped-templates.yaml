@@ -1,0 +1,18 @@
+# Go templates in commands are written with \{{, which is a literal {{.
+version: 1
+kind: procedure
+id: valid.escaped-templates
+title: Inspect a container
+x-other-yaml: |
+  version: "3"
+steps:
+  - id: inspect
+    title: Show the container's state
+    action:
+      type: cli.exec
+      command: docker inspect -f '\{{.State.Running}} \{{json .Name}}' web
+  - id: quoted
+    title: The same in double quotes
+    action:
+      type: cli.exec
+      command: "docker ps --format \\{{.Names}}"

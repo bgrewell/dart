@@ -1,0 +1,4 @@
+# Not a definition: a compose file in the same directory is skipped.
+version: "3"
+services:
+  web: { image: nginx }

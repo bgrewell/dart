@@ -188,9 +188,9 @@ steps:
     script: { playwright: ./t.ts#f, session: browser }
 `),
 			want: []string{
-				`p.yaml:8:13: error: script of step "s" is missing the safety flag idempotent: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
-				`p.yaml:8:13: error: script of step "s" is missing the safety flag mutates: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
-				`p.yaml:8:13: error: script of step "s" is missing the safety flag destructive: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
+				`p.yaml:8:5: error: script of step "s" is missing the safety flag idempotent: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
+				`p.yaml:8:5: error: script of step "s" is missing the safety flag mutates: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
+				`p.yaml:8:5: error: script of step "s" is missing the safety flag destructive: script steps declare idempotent, mutates and destructive, as DART cannot infer them`,
 			},
 		},
 		{
@@ -205,7 +205,7 @@ steps:
 `),
 			want: []string{
 				`p.yaml:8:28: error: script of step "s" has both run and playwright: give exactly one`,
-				`p.yaml:11:13: error: script of step "t" needs run or playwright`,
+				`p.yaml:11:5: error: script of step "t" needs run or playwright`,
 			},
 		},
 		{
@@ -230,8 +230,8 @@ steps:
     manual: { instructions: Do it., timeout: soon }
 `),
 			want: []string{
-				`p.yaml:8:46: error: manual.timeout of step "m" must be longer than zero`,
-				`p.yaml:11:46: error: manual.timeout of step "n" "soon" is not a duration: use a number and a unit, such as 30s, 15m or 2h`,
+				`p.yaml:8:46: error: manual.timeout "-5s" of step "m" must be longer than zero`,
+				`p.yaml:11:46: error: manual.timeout "soon" of step "n" is not a duration: use a number and a unit, such as 30s, 15m or 2h`,
 			},
 		},
 		{
@@ -340,8 +340,8 @@ steps:
 				`p.yaml:10:69: error: {{steps.a.outputs}} in step "a": a steps reference has the form steps.<step id>.outputs.<name>`,
 				`p.yaml:14:41: error: {{steps.a.outputs.y}} in step "b": the steps namespace refers to output "y" of step "a", which the step does not declare in outputs`,
 				`p.yaml:14:69: error: {{steps.zz.outputs.y}} in step "b": the steps namespace refers to step "zz", which does not exist`,
-				`p.yaml:14:98: error: {{input}} in step "b": the input namespace needs a name, as in {{input.name}}`,
-				`p.yaml:14:114: error: {{ 1 + 2 }} in step "b": not a reference: use {{namespace.name}}, where the namespace is input, env, secret, os, steps`,
+				`p.yaml:14:98: error: {{input}} in step "b": the input namespace needs a name, as in {{input.name}} (write \{{ for a literal {{)`,
+				`p.yaml:14:114: error: {{ 1 + 2 }} in step "b": not a reference: use {{namespace.name}}, where the namespace is input, env, secret, os, steps (write \{{ for a literal {{)`,
 			},
 		},
 		{
@@ -717,6 +717,17 @@ func TestLoad(t *testing.T) {
 			name:  "a file given twice is read once",
 			files: map[string]string{"p.yaml": valid},
 			paths: []string{"p.yaml", "./p.yaml", ""},
+			procs: 1,
+		},
+		{
+			name: "a definition kind with a quoted version is reported in a directory",
+			files: map[string]string{
+				"p.yaml":       valid,
+				"quoted.yaml":  "version: \"1\"\nkind: suite\nid: s\ncases: []\n",
+				"compose.yaml": "version: \"3\"\nservices: {}\n",
+				"cm.yaml":      "apiVersion: v1\nkind: ConfigMap\n",
+			},
+			want:  []string{"quoted.yaml:1:10: error: version must be the number 1"},
 			procs: 1,
 		},
 		{

@@ -140,18 +140,17 @@ func loadFile(path string, explicit bool, issues *Issues) *Document {
 		}
 		return nil
 	}
-	kind, hasKind := peekKind(data)
-	if !explicit {
-		switch kind {
-		case KindProcedure, KindSuite, KindEnvironment:
-		default:
-			if hasKind || validYAML(data) {
-				// Some other YAML file, such as a legacy suite
-				return nil
-			}
-		}
-	} else if !hasKind && validYAML(data) {
+	kind, hasKind, versionOne := peekKind(data)
+	isKind := kind == KindProcedure || kind == KindSuite || kind == KindEnvironment
+	switch {
+	case isKind || versionOne:
+		// A definition, or one with a mistake in its kind: Parse reports it
+	case explicit && validYAML(data):
 		r.errorf(Position{}, "not a procedure or suite; legacy suites are checked with dart -c %s --check", path)
+		return nil
+	case !explicit && (hasKind || validYAML(data)):
+		// Some other YAML file in a directory, such as a legacy suite, a
+		// Kubernetes manifest or a compose file
 		return nil
 	}
 	doc, found := Parse(path, data)

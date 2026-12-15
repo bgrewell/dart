@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: good
+title: Good
+steps:
+  - id: a
+    title: A
+    action: { type: http.request, url: "http://x" }

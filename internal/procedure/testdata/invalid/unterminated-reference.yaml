@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: refs.unterminated
+title: An unterminated reference
+inputs:
+  name: { type: string }
+steps:
+  - id: run
+    title: Run
+    action: { type: cli.exec, command: "echo {{input.name" }

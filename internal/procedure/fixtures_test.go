@@ -23,7 +23,7 @@ type invalidCase struct {
 var invalidCases = []invalidCase{
 	{"answer-not-in-decide.yaml", 16, `answer "off" of step "boot" maps to outcome "no-power", which the step's decide does not list`, false},
 	{"assert-only-step.yaml", 6, `step "check" needs one of action, manual or script`, true},
-	{"bad-duration.yaml", 6, `decide_timeout 15 has no unit`, true},
+	{"bad-duration.yaml", 6, `defaults.decide_timeout "15" has no unit`, true},
 	{"bad-id.yaml", 3, `id "Deployments.Create" must be lowercase`, true},
 	{"decide-default.yaml", 9, `names the default outcome "success"`, false},
 	{"decide-duplicate.yaml", 13, `lists outcome "broken" twice`, true},
@@ -41,11 +41,11 @@ var invalidCases = []invalidCase{
 	{"kind-environment.yaml", 2, `kind environment is not supported yet (Phase 1 PR 8)`, true},
 	{"kind-unknown.yaml", 2, `unknown kind "scenario"`, true},
 	{"later-step-output.yaml", 10, `refers to step "second", which does not run before this point`, false},
-	{"missing-safety-flag.yaml", 9, `missing the safety flag mutates`, true},
+	{"missing-safety-flag.yaml", 8, `script of step "wait" is missing the safety flag mutates`, true},
 	{"missing-version.yaml", 1, `missing version`, true},
 	{"multi-document.yaml", 9, `a definition file holds one YAML document`, false},
 	{"nested-extension-key.yaml", 9, `unknown key "x-note" in the step`, true},
-	{"no-default.yaml", 6, `no outcome is the default`, false},
+	{"no-default.yaml", 5, `no outcome is the default`, false},
 	{"outcome-later-output.yaml", 14, `{{steps.persist.outputs.id}} in step "check-left-behind": the steps namespace refers to step "persist", which does not run before outcome "quota-exceeded" is reached: its earliest decision point is step "create"`, false},
 	{"outcome-without-assertions.yaml", 7, `outcome "broken" has no assertions, but action step "go" decides it`, false},
 	{"requires-cycle", 6, `requires cycle: cycle.a -> cycle.b -> cycle.a`, false},
@@ -56,12 +56,16 @@ var invalidCases = []invalidCase{
 	{"suite-unknown-outcome", 9, `expects outcome "account-disabled", which procedure "auth.login" does not define`, false},
 	{"two-defaults.yaml", 7, `outcome "fine" is a second default`, false},
 	{"two-kinds-step.yaml", 9, `step "both" has both action and script`, true},
+	{"unterminated-reference.yaml", 10, `unterminated {{: a reference ends with }} (write \{{ for a literal {{) in step "run"`, false},
+	{"kind-typo-in-directory", 2, `unknown kind "proceedure"`, true},
+	{"kind-missing-in-directory", 1, `missing kind`, true},
+	{"version-missing-in-directory", 2, `missing version`, true},
 	{"undeclared-input.yaml", 12, `{{ input.nmae }} in step "fill": the input namespace has no input "nmae"`, false},
 	{"unknown-key.yaml", 9, `unknown key "retries" in the step`, true},
 	{"unknown-namespace.yaml", 10, `unknown namespace "vars"`, false},
 	{"unknown-procedure.yaml", 6, `unknown procedure "authentication.login" in case "one"`, false},
 	{"version-string.yaml", 1, `version must be the number 1`, true},
-	{"zero-duration.yaml", 10, `script.timeout of step "wait" must be longer than zero`, false},
+	{"zero-duration.yaml", 10, `script.timeout "0s" of step "wait" must be longer than zero`, false},
 }
 
 // The plan's examples (8.2, 8.3 with its login procedure, 8.5, and 8.6
@@ -106,4 +110,13 @@ func render(issues Issues) string {
 		b.WriteString(i.String() + "\n")
 	}
 	return b.String()
+}
+
+// Definitions that use the less common corners of the format, next to
+// other YAML a directory walk must skip.
+func TestValidFixtures(t *testing.T) {
+	set, issues := Check([]string{"testdata/valid"})
+	assert.Empty(t, issues)
+	procs, _ := set.Count()
+	assert.Equal(t, 1, procs)
 }
