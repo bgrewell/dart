@@ -605,6 +605,15 @@ directories are `!!load_from` fragments rather than standalone suites, and
 passing one to
 `dart -c` fails to parse.
 
+### Procedures (preview, on `next`)
+
+The `next` branch only, not a release: a versioned definition format
+with `dart validate`, `dart run` and `dart test`, run against environment
+files. Legacy suites are unchanged. See
+**[Procedures](docs/procedures.md)**, and the
+**[Phase 1 proof of concept](docs/poc-phase-1.md)** against
+[`examples/fixture-app/`](examples/fixture-app/).
+
 ---
 
 ## How it works
