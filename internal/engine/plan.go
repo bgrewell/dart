@@ -175,7 +175,14 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 		}
 		ps.Action = a
 	case s.Script != nil && s.Script.Playwright != "":
-		c.errorf(s.Script.Pos, "step %q: script.playwright arrives in Phase 2, with the browser actions", s.ID)
+		a, ok := c.reg.LookupAction(PlaywrightAction)
+		if !ok {
+			c.errorf(s.Script.Pos, "playwright scripts are not available in this build")
+			ps.Call = PlaywrightCall(s, "")
+		} else {
+			ps.Call = c.playwrightCall(s)
+		}
+		ps.Action = a
 	case s.Script != nil:
 		ps.Call = c.scriptCall(s)
 		a, ok := c.reg.LookupAction(ScriptAction)
@@ -247,6 +254,35 @@ func ManualCall(s *procedure.Step) *procedure.Call {
 // ScriptAction is the internal action that runs script steps.
 const ScriptAction = "script.run"
 
+// PlaywrightAction is the internal action that runs playwright: script
+// steps, in their browser session.
+const PlaywrightAction = "script.playwright"
+
+// PlaywrightCall is the script.playwright call a playwright: script step
+// runs; path is the script's file on this host. Its session is the
+// script's, or the default browser session.
+func PlaywrightCall(s *procedure.Step, path string) *procedure.Call {
+	sc := s.Script
+	session := sc.Session
+	if session == "" {
+		session = procedure.DefaultBrowserSession
+	}
+	_, export, _ := strings.Cut(sc.Playwright, "#")
+	params := map[string]any{"playwright": sc.Playwright, "path": path, "export": export, procedure.SessionParam: session, "retries": sc.Retries}
+	if sc.Timeout > 0 {
+		params["timeout"] = sc.Timeout.String()
+	}
+	delay := sc.RetryDelay
+	if delay <= 0 {
+		delay = procedure.DefaultRetryDelay
+	}
+	params["retry_delay"] = delay.String()
+	if sc.Inputs != nil {
+		params["inputs"] = sc.Inputs
+	}
+	return &procedure.Call{Type: PlaywrightAction, Params: params, Pos: sc.Pos, TypePos: sc.Pos}
+}
+
 // ScriptCall is the script.run call a script step runs. dir is the
 // procedure file's directory, which the script's path is relative to;
 // path is the script's path on this host.
@@ -274,33 +310,45 @@ func ScriptCall(s *procedure.Step, path string) *procedure.Call {
 // procedure. The script must be a regular file inside the procedure's
 // directory tree, symbolic links resolved.
 func (c *compiler) scriptCall(s *procedure.Step) *procedure.Call {
-	sc := s.Script
-	rel, err := procedure.ScriptPath(sc.Run)
+	return ScriptCall(s, c.scriptFile(s, s.Script.Run, s.Script.RunPos))
+}
+
+// playwrightCall builds a playwright: script step's call, finding its
+// file, the part of the playwright: value before #, as scriptCall does.
+func (c *compiler) playwrightCall(s *procedure.Step) *procedure.Call {
+	name, _, _ := strings.Cut(s.Script.Playwright, "#")
+	return PlaywrightCall(s, c.scriptFile(s, name, s.Script.PlaywrightPos))
+}
+
+// scriptFile finds a script step's file, name, beside the procedure, or
+// reports why it cannot and returns "".
+func (c *compiler) scriptFile(s *procedure.Step, name string, pos procedure.Position) string {
+	rel, err := procedure.ScriptPath(name)
 	if err != nil {
-		c.errorf(sc.RunPos, "step %q: %v", s.ID, err)
-		return ScriptCall(s, "")
+		c.errorf(pos, "step %q: %v", s.ID, err)
+		return ""
 	}
 	dir, err := filepath.Abs(filepath.Dir(c.doc.Path))
 	if err == nil {
 		dir, err = filepath.EvalSymlinks(dir)
 	}
 	if err != nil {
-		c.errorf(sc.RunPos, "step %q: finding the procedure's directory: %v", s.ID, err)
-		return ScriptCall(s, "")
+		c.errorf(pos, "step %q: finding the procedure's directory: %v", s.ID, err)
+		return ""
 	}
 	full, err := filepath.EvalSymlinks(filepath.Join(dir, rel))
 	if err != nil {
-		c.errorf(sc.RunPos, "step %q runs script %s, which does not exist (it is relative to the procedure's directory)", s.ID, sc.Run)
-		return ScriptCall(s, "")
+		c.errorf(pos, "step %q runs script %s, which does not exist (it is relative to the procedure's directory)", s.ID, name)
+		return ""
 	}
 	if inside, err := filepath.Rel(dir, full); err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		c.errorf(sc.RunPos, "step %q: script %s leads outside the procedure's directory through a symbolic link", s.ID, sc.Run)
-		return ScriptCall(s, "")
+		c.errorf(pos, "step %q: script %s leads outside the procedure's directory through a symbolic link", s.ID, name)
+		return ""
 	}
 	if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() {
-		c.errorf(sc.RunPos, "step %q runs script %s, which is not a regular file", s.ID, sc.Run)
+		c.errorf(pos, "step %q runs script %s, which is not a regular file", s.ID, name)
 	}
-	return ScriptCall(s, full)
+	return full
 }
 
 func contains(list []string, s string) bool {

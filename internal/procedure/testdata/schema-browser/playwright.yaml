@@ -1,0 +1,19 @@
+version: 1
+kind: procedure
+id: schema.playwright
+title: Playwright scripts the schema accepts
+sessions:
+  ui: { type: browser }
+steps:
+  - id: a
+    title: A function of a TypeScript script, in a session
+    script: { playwright: ./scripts/topology.ts#placeGnb, session: ui, timeout: 30s, inputs: { n: 1 }, idempotent: false, mutates: true, destructive: false }
+  - id: b
+    title: A default export
+    script: { playwright: scripts/flow.mjs, retries: 1, retry_delay: 1s, idempotent: true, mutates: false, destructive: false }
+  - id: c
+    title: CommonJS and plain JavaScript
+    script: { playwright: "s/a.cjs#$x_1", idempotent: true, mutates: false, destructive: false }
+  - id: d
+    title: JavaScript
+    script: { playwright: s/a.JS#_, idempotent: true, mutates: false, destructive: false }

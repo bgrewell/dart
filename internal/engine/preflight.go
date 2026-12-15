@@ -77,6 +77,9 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 			if s.Script != nil && s.Script.Run != "" {
 				c = ScriptCall(s, "")
 			}
+			if s.Script != nil && s.Script.Playwright != "" {
+				c = PlaywrightCall(s, "")
+			}
 			if s.Manual != nil {
 				c = ManualCall(s)
 			}
@@ -200,6 +203,9 @@ func browserSessions(proc *procedure.Procedure, reg *Registry, used map[string]b
 	for _, s := range proc.AllSteps() {
 		if s.Action != nil {
 			call(s.Action, reg.ActionSession(s.Action.Type))
+		}
+		if s.Script != nil && s.Script.Playwright != "" {
+			call(PlaywrightCall(s, ""), procedure.SessionTypeBrowser)
 		}
 		assertions(s.Assert)
 		if s.Capture != nil && s.Capture.Screenshot != nil {

@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.bad-pw-ext
+title: A playwright script the schema refuses
+steps:
+  - id: a
+    title: A
+    script: { playwright: "s/run.sh#x", idempotent: true, mutates: false, destructive: false }

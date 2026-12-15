@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgrewell/dart/internal/browser"
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/procedure"
 )
@@ -260,7 +261,19 @@ func (s *browserSession) StepEnded(ctx context.Context, end engine.StepEnd) ([]e
 	if err := s.pullEvents(ctx, end.Step); err != nil {
 		errs = append(errs, err)
 	}
-	return out, errors.Join(errs...)
+	return out, unlessStopped(errs)
+}
+
+// unlessStopped joins errs, leaving out those of a helper a step
+// stopped: its sessions are gone, and the step that stopped it says why.
+func unlessStopped(errs []error) error {
+	var out []error
+	for _, err := range errs {
+		if !errors.Is(err, browser.ErrStopped) {
+			out = append(out, err)
+		}
+	}
+	return errors.Join(out...)
 }
 
 // diagnose leaves the page as the step left it: a screenshot of the
@@ -341,7 +354,7 @@ func (s *browserSession) Close() error {
 			keeper.KeepTrace(s.name, res.Trace)
 		}
 	}
-	return errors.Join(errs...)
+	return unlessStopped(errs)
 }
 
 // screenshotCapture is capture.screenshot's parameters, checked as an

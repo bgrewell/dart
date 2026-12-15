@@ -37,6 +37,13 @@ type browserHost struct {
 	// traces the sessions' traces to keep, by session.
 	console, network *capLog
 	traces           []keptTrace
+	// nodeArgs go to node before the helper, for TypeScript playwright
+	// scripts; nodeVersion is node's, once asked, for them.
+	nodeArgs    []string
+	nodeVersion func() (string, error)
+	versionOnce sync.Once
+	version     string
+	versionErr  error
 }
 
 // keptTrace is a session's trace, in the helper's directory.
@@ -49,7 +56,35 @@ func newBrowserHost(env runEnv) *browserHost {
 		h.node, _ = env.lookupEnv("DART_NODE")
 		h.playwrightDir, _ = env.lookupEnv("DART_PLAYWRIGHT_DIR")
 	}
+	h.nodeVersion = func() (string, error) { return browser.NodeVersion(context.Background(), h.node) }
 	return h
+}
+
+// PrepareTypeScript implements actions.TypeScriptPreparer: pre-flight
+// asks it for a run with a TypeScript playwright script. It refuses a
+// Node too old to strip types, and has node started with
+// --experimental-strip-types where Node needs it. A node that cannot be
+// run is left for the first browser step to report.
+func (h *browserHost) PrepareTypeScript() error {
+	h.versionOnce.Do(func() { h.version, h.versionErr = h.nodeVersion() })
+	if h.versionErr != nil {
+		return nil
+	}
+	args, err := browser.TypeScriptArgs(h.version)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nodeArgs = args
+	return nil
+}
+
+// StopHelper implements actions.HelperStopper.
+func (h *browserHost) StopHelper(reason string) {
+	if d := h.driver(); d != nil {
+		d.Stop(reason)
+	}
 }
 
 // Call implements actions.BrowserDriver.
@@ -90,7 +125,7 @@ func (h *browserHost) begin(procDir string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.log, h.console, h.network, h.traces = &capLog{}, &capLog{jsonl: true}, &capLog{jsonl: true}, nil
-	h.d = browser.New(browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, SearchDirs: dirs, Log: h.log, Env: h.environ})
+	h.d = browser.New(browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, SearchDirs: dirs, Log: h.log, Env: h.environ, NodeArgs: h.nodeArgs})
 }
 
 // start starts the run's helper and checks its hello, for pre-flight;

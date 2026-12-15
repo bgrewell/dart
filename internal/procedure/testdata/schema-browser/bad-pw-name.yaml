@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.bad-pw-name
+title: A playwright script the schema refuses
+steps:
+  - id: a
+    title: A
+    script: { playwright: "s/a.ts#place-gnb", idempotent: true, mutates: false, destructive: false }

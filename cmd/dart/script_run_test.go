@@ -114,7 +114,7 @@ func TestRunScriptRefusals(t *testing.T) {
 		{
 			name:  "playwright",
 			steps: `  - { id: s, title: S, script: { playwright: s.sh#x, ` + scriptFlags + ` } }`,
-			want:  `script.playwright arrives in Phase 2`,
+			want:  `must be a .ts, .js, .mjs or .cjs file`,
 		},
 	}
 	for _, tt := range tests {

@@ -62,7 +62,10 @@ func Register(reg *engine.Registry, opts Options) error {
 	if err := reg.AddSessionKind(httpSessionKind(opts.Transport)); err != nil {
 		return err
 	}
-	return registerBrowser(reg, opts.Browser)
+	if err := registerBrowser(reg, opts.Browser); err != nil {
+		return err
+	}
+	return reg.AddAction(scriptPlaywright(opts.Browser, sleep))
 }
 
 // registerBrowser adds the browser session type, actions and assertions.

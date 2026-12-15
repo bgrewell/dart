@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.bad-pw-target
+title: A playwright script with a target
+steps:
+  - id: a
+    title: A
+    script: { playwright: s/a.ts, target: web, idempotent: true, mutates: false, destructive: false }

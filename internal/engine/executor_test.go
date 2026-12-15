@@ -109,7 +109,7 @@ func TestCompileRefuses(t *testing.T) {
     script: { playwright: x.spec.ts, idempotent: true, mutates: false, destructive: false }
 `,
 			want: []string{
-				`p.yaml:8:13: error: step "s": script.playwright arrives in Phase 2, with the browser actions`,
+				`p.yaml:8:13: error: playwright scripts are not available in this build`,
 			},
 		},
 		{

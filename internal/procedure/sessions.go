@@ -62,7 +62,15 @@ func (v *procValidator) sessions() {
 	}
 	used := map[string]bool{}
 	for _, st := range v.allSteps() {
-		if st.Script != nil && st.Script.Session != "" {
+		if pw := st.Script; pw != nil && pw.Playwright != "" {
+			// A playwright script runs in a browser session, the default
+			// one when it names none
+			c := &Call{Params: map[string]any{}, Pos: pw.Pos}
+			if pw.Session != "" {
+				c.Params[SessionParam], c.Pos = pw.Session, pw.SessionPos
+			}
+			v.callSession(sc, used, c, SessionTypeBrowser, fmt.Sprintf("step %q", st.ID), "a playwright script runs in")
+		} else if st.Script != nil && st.Script.Session != "" {
 			used[st.Script.Session] = true
 		}
 		if c := st.Action; c != nil {

@@ -784,10 +784,17 @@ func addDefinitions(rec *runrecord.Recorder, docs []*procedure.Document) []error
 			continue
 		}
 		for _, st := range d.Procedure.AllSteps() {
-			if st.Script == nil || st.Script.Run == "" {
+			if st.Script == nil {
 				continue
 			}
-			rel, err := procedure.ScriptPath(st.Script.Run)
+			name := st.Script.Run
+			if name == "" {
+				name, _, _ = strings.Cut(st.Script.Playwright, "#")
+			}
+			if name == "" {
+				continue
+			}
+			rel, err := procedure.ScriptPath(name)
 			if err != nil {
 				errs = append(errs, err)
 				continue
