@@ -360,6 +360,7 @@ type browserOp struct {
 	name, op, desc string
 	params         []engine.Param
 	exclusive      [][]string
+	given          func(engine.Params) []engine.Problem
 	check          func(engine.Params) []engine.Problem
 	// build adds the action's own fields to the request.
 	build func(s *browserSession, p engine.Params, req map[string]any) error
@@ -400,13 +401,16 @@ func browserActions(d BrowserDriver) []engine.Action {
 				{Name: "value", Type: engine.ParamString, Description: "The option to select."},
 				{Name: "values", Type: engine.ParamAny, Description: "The options to select, in a multiple select."}},
 			exclusive: [][]string{{"value", "values"}},
+			// A value given as a reference counts: it is resolved when the
+			// step runs
+			given: func(p engine.Params) []engine.Problem {
+				if !p.Has("value") && !p.Has("values") {
+					return []engine.Problem{{Message: "give value or values"}}
+				}
+				return nil
+			},
 			check: func(p engine.Params) []engine.Problem {
 				out := checkTargetParam(p)
-				_, v := p["value"]
-				_, vs := p["values"]
-				if !v && !vs {
-					out = append(out, engine.Problem{Message: "give value or values"})
-				}
 				if raw, ok := p["values"]; ok {
 					if _, err := stringList(raw); err != nil {
 						out = append(out, engine.Problem{Param: "values", Message: err.Error()})
@@ -498,6 +502,7 @@ func (o browserOp) action(d BrowserDriver) engine.Action {
 		Session:     procedure.SessionTypeBrowser,
 		Check:       o.check,
 		Exclusive:   o.exclusive,
+		Given:       o.given,
 		Run: func(ctx context.Context, step engine.StepContext, p engine.Params) (*engine.Observation, error) {
 			return o.run(ctx, step, p)
 		},

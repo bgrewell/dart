@@ -109,6 +109,11 @@ type Action struct {
 	// Exclusive lists groups of parameters of which at most one may be
 	// given, whether as a literal or a reference; optional.
 	Exclusive [][]string
+	// Given checks which parameters are given, whether as literals or
+	// references, where Check sees literals only: its Params holds every
+	// parameter, a reference unresolved, so it may test presence only;
+	// optional.
+	Given func(Params) []Problem
 	// Preflight checks parameters, as resolved before the run, against
 	// the run's setting, such as the nodes it has; optional. A parameter
 	// that cannot be resolved yet, as it waits for a step's outputs, is
@@ -164,6 +169,8 @@ type Assertion struct {
 	// AnyOf lists groups of parameters of which at least one must be
 	// given, whether as a literal or a reference; optional.
 	AnyOf [][]string
+	// Given checks which parameters are given, as Action's does; optional.
+	Given func(Params) []Problem
 	// Live is set on an assertion that reads the system rather than the
 	// step's observation, such as one that looks at a browser page, so
 	// evaluating it again can give another answer. A decision point with a
@@ -273,7 +280,7 @@ func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 		return nil, false
 	}
 	return func(p map[string]any) []Problem {
-		return append(checkExclusive(a.Exclusive, p), checkParams(a.Params, a.Check, p)...)
+		return append(append(checkExclusive(a.Exclusive, p), checkGiven(a.Given, p)...), checkParams(a.Params, a.Check, p)...)
 	}, true
 }
 
@@ -326,8 +333,18 @@ func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
 		return nil, false
 	}
 	return func(p map[string]any) []Problem {
-		return append(append(checkOneOf(a.OneOf, p), checkAnyOf(a.AnyOf, p)...), checkParams(a.Params, a.Check, p)...)
+		problems := append(checkOneOf(a.OneOf, p), checkAnyOf(a.AnyOf, p)...)
+		return append(append(problems, checkGiven(a.Given, p)...), checkParams(a.Params, a.Check, p)...)
 	}, true
+}
+
+// checkGiven runs a Given check on every parameter, references
+// included.
+func checkGiven(given func(Params) []Problem, params map[string]any) []Problem {
+	if given == nil {
+		return nil
+	}
+	return given(Params(params))
 }
 
 // checkExclusive checks that at most one parameter of each group is
