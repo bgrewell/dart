@@ -322,6 +322,22 @@ steps:
 			},
 		},
 		{
+			name: "capture.files patterns are checked like any other value",
+			src: procedureWith(`inputs:
+  svc: { type: string }
+steps:
+  - id: a
+    title: A
+    action: { type: cli.exec, command: "true" }
+    outputs: { x: $.x }
+    capture: { files: ["{{os.TMP}}/{{input.svc}}/*.log", "{{input.nope}}", "{{steps.a.outputs.x}}"] }
+`),
+			want: []string{
+				`p.yaml:12:59: error: {{input.nope}} in step "a": the input namespace has no input "nope": the procedure does not declare it`,
+				`p.yaml:12:77: error: {{steps.a.outputs.x}} in step "a": a step cannot use its own outputs in the steps namespace`,
+			},
+		},
+		{
 			name: "reference errors name the namespace",
 			src: procedureWith(`inputs:
   name: { type: string, default: "{{steps.a.outputs.x}}" }

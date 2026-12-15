@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -198,7 +199,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	}
 	resolver := &engine.Resolver{Inputs: inputs, Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
 	meta := runrecord.Meta{
-		Build:     runrecord.Build{Version: version, Commit: rev, BuildDate: date},
+		Build:     buildMeta(version, rev, date, debug.ReadBuildInfo),
 		EnvValues: f.env.values,
 	}
 	for _, in := range doc.Procedure.Inputs {
@@ -467,4 +468,33 @@ func useColor(mode string, tty bool) bool {
 		return false
 	}
 	return tty && os.Getenv("NO_COLOR") == ""
+}
+
+// unstamped is the value of the version variables in a build whose
+// ldflags did not set them.
+const unstamped = "dev"
+
+// buildMeta describes this build for the run record. When the ldflags
+// did not stamp the commit, as with go build or go run, the commit and
+// whether the tree was dirty come from the version control details Go
+// records in the binary, when there are any.
+func buildMeta(version, rev, date string, readInfo func() (*debug.BuildInfo, bool)) runrecord.Build {
+	b := runrecord.Build{Version: version, Commit: rev, BuildDate: date}
+	if rev != unstamped {
+		return b
+	}
+	info, ok := readInfo()
+	if !ok || info == nil {
+		return b
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			b.Commit = s.Value
+		case "vcs.modified":
+			dirty := s.Value == "true"
+			b.Dirty = &dirty
+		}
+	}
+	return b
 }

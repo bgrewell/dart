@@ -11,7 +11,8 @@ import (
 // Git is a definition file's git provenance.
 type Git struct {
 	Commit string `json:"commit"`
-	// Dirty is set when the working tree has uncommitted changes.
+	// Dirty is set when a tracked file anywhere in the working tree has
+	// uncommitted changes. Untracked files do not count.
 	Dirty bool `json:"dirty"`
 	// Path is the file's path relative to the repository's top level.
 	Path string `json:"path"`
@@ -46,7 +47,9 @@ func ReadGit(path string) *Git {
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return nil
 	}
-	status, err := git(dir, "status", "--porcelain")
+	// Untracked files do not count, as with git describe --dirty: the run
+	// record itself is often one
+	status, err := git(dir, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return nil
 	}

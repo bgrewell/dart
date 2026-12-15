@@ -11,7 +11,8 @@ import (
 
 // Preflight checks, before anything runs, everything about the procedure
 // that does not depend on its steps: it resolves every input, env, secret
-// and os reference, in its steps, assertions and outcomes, and runs each
+// and os reference, in its steps, capture.files patterns, assertions and
+// outcomes, and runs each
 // action's Preflight check on its parameters as resolved, so a cli.exec
 // target that is not defined is reported up front. It returns every
 // problem together. Secrets it reads are registered with the resolver's
@@ -84,6 +85,11 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 			}
 			for _, c := range s.Assert {
 				refs(c.Params)
+			}
+			if s.Capture != nil {
+				for _, f := range s.Capture.Files {
+					refs(f)
+				}
 			}
 		}
 	}

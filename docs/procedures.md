@@ -305,6 +305,8 @@ skipped step is `<skipped/>`.
   "outcome": "success",
   "completion": "completed",          // completed, canceled (Ctrl-C), interrupted (internal error) or refused (pre-flight)
   "dart": { "version": "v0.9.0", "commit": "62b0428", "build_date": "2026.12.14_101500" },
+                                      // a build without stamped versions (go build, go run) records
+                                      // the commit, and "dirty", from Go's build information
   "host": { "os": "linux", "arch": "amd64" },
   "definitions": [{                   // the procedure, then the loaded procedures it requires
     "path": "examples/procedures/local-hello.yaml",   // also its place under definitions/
@@ -313,7 +315,7 @@ skipped step is `<skipped/>`.
     "sha256": "1878…",                // of the file as it was read
     "git": {                          // left out outside a git repository
       "commit": "62b0428fecf20f8675e4e62ff1d73b458d2e8d60",
-      "dirty": true,                  // the working tree had uncommitted changes
+      "dirty": true,                  // a tracked file had uncommitted changes; untracked files don't count
       "path": "examples/procedures/local-hello.yaml"
     }
   }],
@@ -352,8 +354,11 @@ in `files/<step id>/`, keeping its path:
 On the local machine the directory is a temporary one, collected when
 the command ends. A step's `capture.files` names more files to store, by
 glob pattern, looked for on the step's target (for `http.request`, on
-the machine DART runs on); each is stored by its base name. A pattern
-that matches nothing fails the step (exit `1`) with a `capture.files`
+the machine DART runs on); each is stored by its base name. Patterns can
+use references, as in `{{os.LOG_DIR}}/{{input.service}}/*.log`: `input`,
+`env`, `secret` and `os` references are resolved in pre-flight, so a
+missing one refuses the run, and `steps` references when the step runs.
+A pattern that matches nothing fails the step (exit `1`) with a `capture.files`
 check naming the pattern, as the `artifacts` option does in legacy
 suites:
 

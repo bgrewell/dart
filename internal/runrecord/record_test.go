@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -286,6 +287,61 @@ func TestReadGit(t *testing.T) {
 	assert.Equal(t, "internal/runrecord/record_test.go", g.Path)
 	assert.Len(t, g.Commit, 40)
 	assert.Nil(t, ReadGit(filepath.Join(t.TempDir(), "p.yaml")), "outside a repository")
+}
+
+// Dirty means a tracked file has changed: untracked files, such as the
+// run's own record, do not count.
+func TestReadGitDirty(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	tests := []struct {
+		name   string
+		change func(t *testing.T, repo string)
+		dirty  bool
+	}{
+		{name: "clean", change: func(*testing.T, string) {}},
+		{name: "an untracked file and a run record", dirty: false, change: func(t *testing.T, repo string) {
+			writeTestFile(t, filepath.Join(repo, "notes.txt"), "x")
+			writeTestFile(t, filepath.Join(repo, "dart-artifacts", "run-1", "manifest.json"), "{}")
+		}},
+		{name: "a modified tracked file", dirty: true, change: func(t *testing.T, repo string) {
+			writeTestFile(t, filepath.Join(repo, "other.yaml"), "changed")
+		}},
+		{name: "a staged new file", dirty: true, change: func(t *testing.T, repo string) {
+			writeTestFile(t, filepath.Join(repo, "new.yaml"), "x")
+			runGit(t, repo, "add", "new.yaml")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := t.TempDir()
+			runGit(t, repo, "init", "-q")
+			writeTestFile(t, filepath.Join(repo, "procs", "p.yaml"), "p")
+			writeTestFile(t, filepath.Join(repo, "other.yaml"), "o")
+			runGit(t, repo, "add", ".")
+			runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init")
+			tt.change(t, repo)
+			g := ReadGit(filepath.Join(repo, "procs", "p.yaml"))
+			require.NotNil(t, g)
+			assert.Equal(t, tt.dirty, g.Dirty)
+			assert.Equal(t, "procs/p.yaml", g.Path)
+		})
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 }
 
 func TestRenderJUnit(t *testing.T) {

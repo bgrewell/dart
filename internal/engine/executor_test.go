@@ -436,3 +436,48 @@ func TestExecutorStepContextAndCapture(t *testing.T) {
 	assert.Equal(t, CaptureCheck, r.Steps[0].Assertions[0].Type)
 	assert.Contains(t, r.Steps[0].Assertions[0].Message, `"*.log" matched no files`)
 }
+
+// capture.files patterns are resolved when the step runs, so they can use
+// earlier steps' outputs, and a secret in one stays out of the result.
+func TestExecutorResolvesCapturePatterns(t *testing.T) {
+	reg := fakeRegistry(t)
+	var seen []string
+	require.NoError(t, reg.AddAction(Action{Name: "fake.files", Run: func(_ context.Context, s StepContext, _ Params) (*Observation, error) {
+		seen = s.Capture
+		return &Observation{CaptureMissed: `artifacts pattern "` + s.Capture[0] + `" matched no files on node local`}, nil
+	}}))
+	plan, issues := Compile(mustParse(t, head+`steps:
+  - { id: a, title: A, action: { type: fake.ok, doc: { dir: logs } }, outputs: { dir: $.dir } }
+  - id: b
+    title: B
+    action: { type: fake.files }
+    capture: { files: ["/{{secret.tok}}/{{steps.a.outputs.dir}}/*.log", "{{os.N}}"] }
+  - id: c
+    title: C
+    action: { type: fake.files }
+    capture: { files: ["{{os.MISSING}}"] }
+`), reg)
+	require.Empty(t, issues)
+	red := &Redactor{}
+	r := &Resolver{
+		Secrets:  &Secrets{File: map[string]string{"tok": "s3cr3t"}},
+		LookupOS: func(k string) (string, bool) { return "7", k == "N" },
+		Redactor: red,
+	}
+	type sink struct{ FileSink }
+	var events []Event
+	res := NewExecutor(r, red, WithFiles(func(string) FileSink { return sink{} }), OnEvent(func(e Event) { events = append(events, e) })).Run(context.Background(), plan)
+	assert.Equal(t, []string{"/s3cr3t/logs/*.log", "7"}, seen, "the action gets the patterns resolved")
+	require.Len(t, res.Steps[1].Assertions, 1)
+	assert.Equal(t, `artifacts pattern "/***/logs/*.log" matched no files on node local`, res.Steps[1].Assertions[0].Message)
+	for _, e := range events {
+		assert.NotContains(t, e.Message, "s3cr3t")
+	}
+
+	// A reference that cannot be resolved is the step's error
+	res.Steps = nil
+	plan.Steps = plan.Steps[2:]
+	res = NewExecutor(r, red, WithFiles(func(string) FileSink { return sink{} })).Run(context.Background(), plan)
+	assert.Equal(t, StepError, res.Steps[0].Status)
+	assert.Contains(t, res.Steps[0].Error, "resolving capture.files: os.MISSING is not set")
+}

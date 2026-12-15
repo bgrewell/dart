@@ -202,7 +202,13 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 	}
 	step := StepContext{StepID: ps.Step.ID}
 	if ps.Step.Capture != nil {
-		step.Capture = ps.Step.Capture.Files
+		patterns, err := e.capturePatterns(ps.Step.Capture.Files)
+		if err != nil {
+			e.stepError(sr, ar, fmt.Errorf("resolving capture.files: %w", err))
+			e.emitAction(ps, ar)
+			return sr
+		}
+		step.Capture = patterns
 	}
 	if e.files != nil {
 		step.Files = e.files(ps.Step.ID)
@@ -282,6 +288,20 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) *StepResult {
 		}
 	}
 	return sr
+}
+
+// capturePatterns resolves the references in a step's capture.files
+// patterns.
+func (e *Executor) capturePatterns(files []string) ([]string, error) {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		v, err := e.resolver.Resolve(f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, text(v))
+	}
+	return out, nil
 }
 
 // CaptureCheck is the assertion type a step's capture.files check is

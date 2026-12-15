@@ -51,3 +51,45 @@ step "t" of outcome "other": node nowhere is not defined`, err.Error())
 	os["IN_OUTCOME"] = "1"
 	assert.NoError(t, Preflight(doc.Procedure, fakeRegistry(t), r))
 }
+
+// capture.files patterns are resolved in pre-flight like any other value,
+// except those that wait for a step's outputs.
+func TestPreflightCaptureFiles(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		os      map[string]string
+		wantErr string
+	}{
+		{name: "resolvable", pattern: "{{os.REC_TMP}}/{{input.svc}}/*.log", os: map[string]string{"REC_TMP": "/tmp"}},
+		{name: "a missing os variable", pattern: "{{os.REC_TMP}}/*.log", wantErr: "os.REC_TMP is not set"},
+		{name: "a missing secret", pattern: "/x/{{secret.dir}}/*", wantErr: "secret.dir is not set"},
+		{name: "a step output waits for the step", pattern: "{{steps.a.outputs.o}}/*.log"},
+		{name: "a literal", pattern: "/var/log/*.log"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := mustParse(t, head+`inputs:
+  svc: { type: string }
+steps:
+  - { id: a, title: A, action: { type: fake.ok, doc: {} }, outputs: { o: $.o } }
+  - id: b
+    title: B
+    action: { type: fake.ok, doc: {} }
+    capture: { files: ["`+tt.pattern+`"] }
+`)
+			r := &Resolver{
+				Inputs:   map[string]any{"svc": "web"},
+				Secrets:  &Secrets{LookupEnv: func(string) (string, bool) { return "", false }},
+				LookupOS: func(k string) (string, bool) { v, ok := tt.os[k]; return v, ok },
+				Redactor: &Redactor{},
+			}
+			err := Preflight(doc.Procedure, fakeRegistry(t), r)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

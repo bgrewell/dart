@@ -55,6 +55,9 @@ type Build struct {
 	Version   string `json:"version"`
 	Commit    string `json:"commit"`
 	BuildDate string `json:"build_date"`
+	// Dirty is set when the build says whether its source tree had
+	// uncommitted changes, and nil when it does not say.
+	Dirty *bool `json:"dirty,omitempty"`
 }
 
 // Host is the machine DART ran on.

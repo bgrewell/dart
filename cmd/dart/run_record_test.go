@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -518,4 +519,68 @@ func assertNoSecret(t *testing.T, run, secret string) {
 		assert.NotContains(t, string(data), secret, path)
 		return nil
 	}))
+}
+
+// capture.files patterns use references: os, input and secret ones are
+// resolved in pre-flight, which refuses a run that lacks one.
+func TestRunResolvesCapturePatterns(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "web"), 0o755))
+	writeFile(t, filepath.Join(dir, "web"), "a.log", "from web")
+	p := writeFile(t, dir, "p.yaml", procHead+`inputs:
+  svc: { type: string }
+steps:
+  - id: s
+    title: S
+    action: { type: cli.exec, command: "true" }
+    capture: { files: ["{{os.REC_TMP}}/{{input.svc}}/*.log"] }
+`)
+	run := filepath.Join(dir, "rec")
+	code, stdout, stderr := runCLI(t, localEnv(map[string]string{"REC_TMP": dir}), p, "--input", "svc=web", "--artifacts-dir", run)
+	require.Equal(t, 0, code, stdout+stderr)
+	data, err := os.ReadFile(filepath.Join(run, "files", "s", "a.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "from web", string(data))
+
+	refused := filepath.Join(dir, "refused")
+	code, stdout, stderr = runCLI(t, localEnv(nil), p, "--input", "svc=web", "--artifacts-dir", refused)
+	assert.Equal(t, 2, code)
+	assert.NotContains(t, stdout, "✓")
+	assert.Contains(t, stderr, "os.REC_TMP is not set")
+	m, _ := checkRecord(t, refused)
+	assert.Equal(t, runrecord.Refused, m.Completion)
+}
+
+func TestBuildMeta(t *testing.T) {
+	info := func(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+		return func() (*debug.BuildInfo, bool) { return &debug.BuildInfo{Settings: settings}, true }
+	}
+	yes, no := true, false
+	tests := []struct {
+		name               string
+		version, rev, date string
+		read               func() (*debug.BuildInfo, bool)
+		want               runrecord.Build
+	}{
+		{name: "stamped by ldflags", version: "v1.2.0", rev: "abc123", date: "2026-12-01",
+			read: info(debug.BuildSetting{Key: "vcs.revision", Value: "zzz"}),
+			want: runrecord.Build{Version: "v1.2.0", Commit: "abc123", BuildDate: "2026-12-01"}},
+		{name: "unstamped, with vcs details", version: "dev", rev: "dev", date: "dev",
+			read: info(debug.BuildSetting{Key: "vcs.revision", Value: "def456"}, debug.BuildSetting{Key: "vcs.modified", Value: "true"}),
+			want: runrecord.Build{Version: "dev", Commit: "def456", BuildDate: "dev", Dirty: &yes}},
+		{name: "unstamped, clean", version: "dev", rev: "dev", date: "dev",
+			read: info(debug.BuildSetting{Key: "vcs.revision", Value: "def456"}, debug.BuildSetting{Key: "vcs.modified", Value: "false"}),
+			want: runrecord.Build{Version: "dev", Commit: "def456", BuildDate: "dev", Dirty: &no}},
+		{name: "unstamped, no vcs details", version: "dev", rev: "dev", date: "dev",
+			read: info(),
+			want: runrecord.Build{Version: "dev", Commit: "dev", BuildDate: "dev"}},
+		{name: "no build info", version: "dev", rev: "dev", date: "dev",
+			read: func() (*debug.BuildInfo, bool) { return nil, false },
+			want: runrecord.Build{Version: "dev", Commit: "dev", BuildDate: "dev"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, buildMeta(tt.version, tt.rev, tt.date, tt.read))
+		})
+	}
 }
