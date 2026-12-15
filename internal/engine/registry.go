@@ -76,6 +76,9 @@ type StepContext struct {
 	// Session returns the run's session called name, opening it on
 	// first use. It is nil when the run has no sessions.
 	Session func(ctx context.Context, name string) (Session, error)
+	// Sensitive reports whether s holds a secret's value, so an action
+	// can take care with it, as browser.fill does; nil means none does.
+	Sensitive func(s string) bool
 	// Attempt, when set, is told of each try of a script as soon as it
 	// ends, and whether it will be tried again, so its event is written
 	// as the run goes.
@@ -207,6 +210,7 @@ type Registry struct {
 	actions    map[string]*Action
 	assertions map[string]*Assertion
 	sessions   map[string]*SessionKind
+	captures   map[string]*Capture
 }
 
 // NewRegistry returns an empty registry.

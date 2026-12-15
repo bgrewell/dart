@@ -456,10 +456,31 @@ const DefaultRetryDelay = time.Second
 
 // Capture lists what a step records for documentation and evidence.
 type Capture struct {
-	Screenshot string
+	// Screenshot is the step's screenshot, nil when it takes none.
+	Screenshot *Screenshot
 	Files      []string
 	Pos        Position
 }
+
+// Screenshot is a step's capture.screenshot: a picture of a browser
+// session's page, taken when the step ends.
+type Screenshot struct {
+	// Name names the file, screenshots/<step id>-<name>.png.
+	Name    string
+	NamePos Position
+	// Call holds the long form's other keys as parameters, full_page,
+	// target and session, with Type CaptureScreenshot; the short form's
+	// has none.
+	Call *Call
+}
+
+// CaptureScreenshot is the capture type a screenshot's parameters are
+// checked as.
+const CaptureScreenshot = "capture.screenshot"
+
+// ReservedScreenshotNames are the names DART's own browser diagnostics
+// use, which a capture.screenshot cannot take.
+var ReservedScreenshotNames = []string{"failure", "page"}
 
 // Documentation controls how a step appears in generated documentation.
 type Documentation struct {

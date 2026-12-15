@@ -225,7 +225,12 @@
               },
               "locale": { "type": "string" },
               "timezone": { "type": "string" },
-              "connect": { "type": "string", "description": "A Playwright browser server's ws:// or wss:// endpoint to run in, instead of launching a browser." }
+              "connect": { "type": "string", "description": "A Playwright browser server's ws:// or wss:// endpoint to run in, instead of launching a browser." },
+              "device_scale_factor": { "anyOf": [{ "type": "number", "exclusiveMinimum": 0, "maximum": 4 }, { "$ref": "#/$defs/reference" }], "description": "Device pixels per CSS pixel (default 1)." },
+              "color_scheme": { "anyOf": [{ "enum": ["light", "dark"] }, { "$ref": "#/$defs/reference" }] },
+              "reduced_motion": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }], "description": "Ask the page to reduce its motion." },
+              "diagnostics": { "anyOf": [{ "enum": ["on_failure", "always", "never"] }, { "$ref": "#/$defs/reference" }], "description": "When a step that used the session leaves a screenshot and DOM snapshot of its page (default on_failure)." },
+              "trace": { "anyOf": [{ "enum": ["on_failure", "always", "never"] }, { "$ref": "#/$defs/reference" }], "description": "Record a Playwright trace of the session, kept on failure, always or never (default). A trace holds everything typed, secrets too." }
             },
             "additionalProperties": false
           }
@@ -270,7 +275,23 @@
         "capture": {
           "type": "object",
           "properties": {
-            "screenshot": { "$ref": "#/$defs/id" },
+            "screenshot": {
+              "description": "A screenshot of a browser session's page, taken when the step ends, into screenshots/<step id>-<name>.png: a name, or a name with what to take.",
+              "anyOf": [
+                { "$ref": "#/$defs/id" },
+                {
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": { "$ref": "#/$defs/id" },
+                    "full_page": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }], "description": "The whole scrollable page, not only the viewport." },
+                    "target": { "type": "object", "description": "One element: a browser target." },
+                    "session": { "type": "string", "description": "The browser session to take (default the step's own, else browser)." }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
             "files": { "$ref": "#/$defs/stringList" }
           },
           "additionalProperties": false

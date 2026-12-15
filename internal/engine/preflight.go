@@ -107,6 +107,9 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 				for _, f := range s.Capture.Files {
 					refs(f)
 				}
+				if sh := s.Capture.Screenshot; sh != nil {
+					refs(sh.Call.Params)
+				}
 			}
 		}
 	}
@@ -199,6 +202,11 @@ func browserSessions(proc *procedure.Procedure, reg *Registry, used map[string]b
 			call(s.Action, reg.ActionSession(s.Action.Type))
 		}
 		assertions(s.Assert)
+		if s.Capture != nil && s.Capture.Screenshot != nil {
+			if name, ok := s.Capture.Screenshot.Call.Params[procedure.SessionParam].(string); ok && name != "" {
+				used[name] = true
+			}
+		}
 	}
 	for _, o := range proc.Outcomes {
 		assertions(o.Assert)

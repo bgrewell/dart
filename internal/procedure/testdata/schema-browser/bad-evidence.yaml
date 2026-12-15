@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.browser-bad-evidence
+title: A screenshot without a name, and a trace mode that is not one
+sessions:
+  ui: { type: browser, trace: sometimes }
+steps:
+  - { id: a, title: A, action: { type: browser.goto, session: ui, url: / }, capture: { screenshot: { full_page: true } } }

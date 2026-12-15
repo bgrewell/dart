@@ -879,12 +879,7 @@ func (p *parser) capture(n *yaml.Node, what string) *Capture {
 	f := p.mapping(n, "capture of "+what, captureKeys)
 	c := &Capture{Pos: posOf(n)}
 	if sn := f.val["screenshot"]; sn != nil {
-		if v, ok := p.str(sn, "capture.screenshot of "+what); ok {
-			if !idPattern.MatchString(v) {
-				p.errorf(posOf(sn), "screenshot name %q must be lowercase letters, digits, ., _ and -, starting with a letter or digit", v)
-			}
-			c.Screenshot = v
-		}
+		c.Screenshot = p.screenshot(sn, what)
 	}
 	if fn := f.val["files"]; fn != nil {
 		for _, r := range p.refList(fn, "capture.files of "+what, true) {
@@ -892,6 +887,40 @@ func (p *parser) capture(n *yaml.Node, what string) *Capture {
 		}
 	}
 	return c
+}
+
+// screenshot parses capture.screenshot: a name, or a mapping with a name
+// and the screenshot's parameters.
+func (p *parser) screenshot(n *yaml.Node, what string) *Screenshot {
+	n = resolve(n)
+	sc := &Screenshot{Call: &Call{Type: CaptureScreenshot, Pos: posOf(n), TypePos: posOf(n), Params: map[string]any{}}}
+	nameNode := n
+	if n.Kind == yaml.MappingNode {
+		p.checkDuplicates(n, "capture.screenshot of "+what)
+		sc.Call.Node = n
+		nameNode = nil
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Value == "name" {
+				nameNode = v
+				continue
+			}
+			sc.Call.Params[k.Value] = decode(v)
+		}
+		if nameNode == nil {
+			p.errorf(posOf(n), "capture.screenshot of %s is missing name", what)
+			return sc
+		}
+	}
+	v, ok := p.str(nameNode, "capture.screenshot of "+what)
+	if !ok {
+		return sc
+	}
+	sc.Name, sc.NamePos = v, posOf(nameNode)
+	if !idPattern.MatchString(v) {
+		p.errorf(posOf(nameNode), "screenshot name %q must be lowercase letters, digits, ., _ and -, starting with a letter or digit", v)
+	}
+	return sc
 }
 
 func (p *parser) manual(n, key *yaml.Node, what string) *Manual {

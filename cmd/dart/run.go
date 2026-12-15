@@ -453,7 +453,7 @@ func prepareRun(req runRequest) preparedRun {
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser}
+	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser, warn: req.warn}
 	err = errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver))
 	// A run that uses a browser starts its helper now, so that a missing
 	// Node or Playwright refuses it before anything runs; the helper then
@@ -528,6 +528,8 @@ type runSetup struct {
 	onEvent func(engine.Event)
 	// browser gives the run its browser helper; nil when it has none
 	browser *browserHost
+	// warn shows a step's warnings as the run goes; nil shows none
+	warn io.Writer
 }
 
 // executeRun runs the plan and finishes its record, whatever happens: a
@@ -588,8 +590,12 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 		engine.WithFiles(rec.StepFiles),
 		engine.WithLogs(rec.StepLogs),
 		engine.WithAPI(rec.StepAPI),
+		engine.WithEvidence(rec.StepEvidence),
 		engine.OnEvent(func(ev engine.Event) {
 			rec.Event(ev)
+			if ev.Type == engine.EventStepWarning && s.warn != nil {
+				_, _ = fmt.Fprintf(s.warn, "warning: step %s: %s\n", ev.Step, ev.Message) // best effort: the event is recorded
+			}
 			if s.onEvent != nil {
 				s.onEvent(ev)
 			}

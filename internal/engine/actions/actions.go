@@ -70,6 +70,9 @@ func registerBrowser(reg *engine.Registry, d BrowserDriver) error {
 	if err := reg.AddSessionKind(browserSessionKind(d)); err != nil {
 		return err
 	}
+	if err := reg.AddCapture(screenshotCapture()); err != nil {
+		return err
+	}
 	for _, a := range browserActions(d) {
 		if err := reg.AddAction(a); err != nil {
 			return err

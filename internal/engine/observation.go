@@ -29,6 +29,9 @@ type Observation struct {
 	// CaptureMissed, when set, says which capture.files patterns matched
 	// nothing, which fails the step's capture check.
 	CaptureMissed string `json:"-"`
+	// Warnings are things a person should know about the action that do
+	// not fail it; each becomes a step.warning event.
+	Warnings []string `json:"-"`
 }
 
 // BrowserRecord is the page a browser action left: in which session,
@@ -213,6 +216,9 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 		return nil
 	}
 	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document), CaptureMissed: r.String(o.CaptureMissed), Claim: r.String(o.Claim)}
+	for _, w := range o.Warnings {
+		out.Warnings = append(out.Warnings, r.String(w))
+	}
 	if o.Confirmation != nil {
 		c := *o.Confirmation
 		c.Operator = r.String(c.Operator)
