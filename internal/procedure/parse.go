@@ -996,7 +996,13 @@ func (p *parser) script(n, key *yaml.Node, what string) *Script {
 		p.errorf(posOf(key), "script of %s needs run or playwright", what)
 	}
 	s.Target = p.optStr(f, "target")
+	if tn := f.val["target"]; tn != nil {
+		s.TargetPos = posOf(tn)
+	}
 	s.Session = p.optStr(f, "session")
+	if sn := f.val["session"]; sn != nil {
+		s.SessionPos = posOf(sn)
+	}
 	if tn := f.val["timeout"]; tn != nil {
 		s.Timeout, _ = p.duration(tn, "script.timeout", " of "+what)
 	}

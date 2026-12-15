@@ -5,6 +5,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -521,6 +523,9 @@ func (v *procValidator) scripts() {
 			// part of the file's path
 			name, _, _ = strings.Cut(sc.Playwright, "#")
 			pos = sc.PlaywrightPos
+			if sc.Playwright != "" {
+				v.playwright(s, sc)
+			}
 		}
 		if name == "" {
 			continue
@@ -543,6 +548,33 @@ func (v *procValidator) scripts() {
 		case !info.Mode().IsRegular():
 			v.errorf(pos, "step %q runs script %s, which is not a regular file", s.ID, name)
 		}
+	}
+}
+
+// PlaywrightExtensions are the files a playwright: script can be: Node
+// runs JavaScript, and TypeScript from Node 22.6.
+var PlaywrightExtensions = []string{".ts", ".js", ".mjs", ".cjs"}
+
+// jsIdentifier is an export name a playwright: script can give after #.
+var jsIdentifier = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+
+// playwright checks what is particular to a playwright: script: a
+// JavaScript or TypeScript file, an export named literally, and no
+// target, as it runs on the DART host, in its browser session.
+func (v *procValidator) playwright(s *Step, sc *Script) {
+	name, export, hasExport := strings.Cut(sc.Playwright, "#")
+	if !slices.Contains(PlaywrightExtensions, strings.ToLower(filepath.Ext(name))) {
+		v.errorf(sc.PlaywrightPos, "step %q: playwright script %s must be a .ts, .js, .mjs or .cjs file", s.ID, name)
+	}
+	switch {
+	case !hasExport:
+	case HasReferences(export):
+		v.errorf(sc.PlaywrightPos, "step %q: the function after # in playwright script %s must be named literally; it cannot be a reference", s.ID, sc.Playwright)
+	case !jsIdentifier.MatchString(export):
+		v.errorf(sc.PlaywrightPos, "step %q: playwright script %s must name an exported function after #, such as %s#placeGnb, or nothing to call its default export", s.ID, sc.Playwright, name)
+	}
+	if sc.Target != "" {
+		v.errorf(sc.TargetPos, "step %q: a playwright script runs in its browser session, on the DART host: target is for run: scripts", s.ID)
 	}
 }
 

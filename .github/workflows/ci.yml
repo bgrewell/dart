@@ -107,10 +107,10 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           DART_BROWSER_TESTS: require
-        run: go test -race -count=1 -run 'Real|Browser' ./internal/browser/ ./cmd/dart/
+        run: go test -race -count=1 -run 'Real|Browser|Script|Playwright' ./internal/browser/ ./cmd/dart/
 
       # Sign in, create a deployment and see it, in a browser, against a
-      # fixture app of its own
+      # fixture app of its own; then again, with a Playwright script
       - name: Run the browser example
         if: ${{ !cancelled() }}
         run: |
@@ -126,6 +126,14 @@ jobs:
           for shot in open-sign-in-page sign-in-deployments create-created; do
             file "poc-artifacts/browser-signin/screenshots/$shot.png" | grep -q 'PNG image data'
           done
+          # A Playwright script creates a deployment on the signed-in page;
+          # run again with the same name, it claims name-taken
+          DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/browser-script.yaml \
+            --env-value app_url=http://127.0.0.1:18091 --input name=ci-script-1 --artifacts-dir poc-artifacts/browser-script
+          test -s poc-artifacts/browser-script/files/create/created.json
+          DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/browser-script.yaml \
+            --env-value app_url=http://127.0.0.1:18091 --input name=ci-script-1 --expect-outcome name-taken \
+            --artifacts-dir poc-artifacts/browser-script-taken
 
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app

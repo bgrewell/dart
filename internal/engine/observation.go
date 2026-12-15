@@ -55,9 +55,13 @@ type CLIRecord struct {
 
 // ScriptRecord is what a script step did.
 type ScriptRecord struct {
-	// Run is the script as the definition names it.
-	Run        string `json:"run"`
-	Target     string `json:"target"`
+	// Run is a run: script as the definition names it; Playwright a
+	// playwright: script, which runs in Session, has no target and does
+	// not exit.
+	Run        string `json:"run,omitempty"`
+	Playwright string `json:"playwright,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Target     string `json:"target,omitempty"`
 	ExitCode   int    `json:"exit_code"`
 	DurationMS int64  `json:"duration_ms"`
 	// StderrLog is where the record keeps what the script wrote on
@@ -66,6 +70,19 @@ type ScriptRecord struct {
 	// Attempts are the tries, in order; there is more than one only when
 	// the script was retried. The step's result carries them.
 	Attempts []Attempt `json:"-"`
+}
+
+// MarshalJSON writes a run: script's record as it always was, and a
+// playwright: script's without the exit code it does not have.
+func (r ScriptRecord) MarshalJSON() ([]byte, error) {
+	type plain ScriptRecord
+	if r.Playwright == "" {
+		return json.Marshal(plain(r))
+	}
+	return json.Marshal(struct {
+		plain
+		ExitCode *int `json:"exit_code,omitempty"`
+	}{plain: plain(r)})
 }
 
 // Attempt is one try of a script.

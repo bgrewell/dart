@@ -51,3 +51,17 @@ func sweep(dir string) {
 		_ = syscall.Kill(pid, syscall.SIGKILL) // it may have ended meanwhile
 	}
 }
+
+// answersPipe gives the helper a pipe of its own for its answers, as fd
+// 3, so nothing a script it runs writes on stdout can be taken for one.
+// It returns the end DART reads and the end to close once the helper has
+// started.
+func answersPipe(cmd *exec.Cmd) (*os.File, *os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.ExtraFiles = []*os.File{w}
+	cmd.Env = append(cmd.Env, AnswersFDEnv+"=3")
+	return r, w, nil
+}

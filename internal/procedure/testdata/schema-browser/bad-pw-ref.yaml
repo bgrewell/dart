@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.bad-pw-ref
+title: A playwright script the schema refuses
+steps:
+  - id: a
+    title: A
+    script: { playwright: "s/a.ts#{{input.f}}", idempotent: true, mutates: false, destructive: false }

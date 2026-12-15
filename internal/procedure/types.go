@@ -432,10 +432,14 @@ type Script struct {
 	Playwright    string
 	PlaywrightPos Position
 	// Target names the node a run: script executes on.
-	Target  string
-	Session string
-	Timeout time.Duration
-	Inputs  map[string]any
+	Target    string
+	TargetPos Position
+	// Session is the browser session a playwright: script runs in: the
+	// default browser session when empty.
+	Session    string
+	SessionPos Position
+	Timeout    time.Duration
+	Inputs     map[string]any
 	// Retries is how many more times a failed run is tried; RetryDelay is
 	// the wait between tries, zero when not given (DefaultRetryDelay).
 	Retries    int

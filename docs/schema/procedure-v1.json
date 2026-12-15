@@ -368,7 +368,11 @@
       "required": ["idempotent", "mutates", "destructive"],
       "properties": {
         "run": { "type": "string" },
-        "playwright": { "type": "string" },
+        "playwright": {
+          "type": "string",
+          "description": "A .ts, .js, .mjs or .cjs file relative to the procedure, and optionally #name, the exported function to call; the default export without it.",
+          "pattern": "^[^#]+\\.([tT][sS]|[jJ][sS]|[mM][jJ][sS]|[cC][jJ][sS])(#[A-Za-z_$][A-Za-z0-9_$]*)?$"
+        },
         "target": { "type": "string" },
         "session": { "type": "string" },
         "timeout": { "$ref": "#/$defs/duration" },
@@ -383,7 +387,9 @@
       "oneOf": [
         { "required": ["run"] },
         { "required": ["playwright"] }
-      ]
+      ],
+      "if": { "required": ["playwright"] },
+      "then": { "not": { "required": ["target"] } }
     },
     "suite": {
       "type": "object",

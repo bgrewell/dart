@@ -1,0 +1,140 @@
+# A procedure that mixes browser steps with a Playwright script. The
+# browser steps sign in; a playwright: script then creates a deployment
+# on the same page, in JavaScript, which is easier there than in YAML;
+# and the steps after it check, in YAML, what the page shows.
+#
+# It needs Node 20 or later and Playwright 1.65 or later on the machine
+# DART runs on, as examples/procedures/browser-signin.yaml does:
+#
+#   mkdir -p ~/dart-playwright && cd ~/dart-playwright
+#   npm i playwright@1.65.2 && npx playwright install chromium
+#   export DART_PLAYWRIGHT_DIR=~/dart-playwright
+#
+# and the fixture app, started by hand with an admin password:
+#
+#   make fixture-app
+#   umask 077; pw=$(openssl rand -hex 12)
+#   FIXTURE_ADMIN_PASSWORD=$pw bin/fixture-app --listen 127.0.0.1:8088 --data /tmp/fixture-data.json &
+#   DART_SECRET_FIXTURE_ADMIN_PASSWORD=$pw dart run examples/procedures/browser-script.yaml \
+#     --env-value app_url=http://127.0.0.1:8088 --input name=campus-1
+#
+# The first run creates the deployment and ends with outcome created. A
+# second run with the same name: the script claims name-taken, DART checks
+# the page shows the alert, and the run ends name-taken, which exits 1
+# unless it is told to expect it, with --expect-outcome name-taken.
+version: 1
+kind: procedure
+
+id: examples.browser-script
+title: Sign in, and create a deployment with a Playwright script
+description: >
+  Signs in through the login form with browser steps, creates a
+  deployment with a Playwright script on the same page, and checks that
+  the deployments list shows it.
+
+inputs:
+  name:
+    type: string
+    description: The deployment to create
+    example: campus-1
+  username:
+    type: string
+    description: The user to sign in as
+    default: admin
+
+sessions:
+  ui:
+    type: browser
+    base_url: "{{env.app_url}}"
+
+outcomes:
+  created:
+    default: true
+  name-taken:
+    description: A deployment with that name exists already.
+    # The script's claim is checked in the page: the form says so
+    assert:
+      - type: browser.visible
+        session: ui
+        target: { role: alert }
+    then:
+      - id: back
+        title: Go back to the list, which has the deployment
+        action:
+          type: browser.click
+          session: ui
+          target: { role: link, name: Back to deployments }
+        assert:
+          - type: browser.visible
+            session: ui
+            target: { role: cell, name: "{{input.name}}", exact: true }
+
+steps:
+  - id: open
+    title: Open the sign-in page
+    action:
+      type: browser.goto
+      session: ui
+      url: /login
+
+  - id: username
+    title: Enter the username
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Username }
+      value: "{{input.username}}"
+
+  - id: password
+    title: Enter the password
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Password }
+      value: "{{secret.fixture_admin_password}}"
+
+  - id: sign-in
+    title: Sign in
+    action:
+      type: browser.click
+      session: ui
+      target: { role: button, name: Sign in }
+    assert:
+      - type: browser.url
+        matches: /deployments$
+
+  - id: create
+    title: Create the deployment with a script
+    description: >
+      Opens the new-deployment form, fills in the name and creates it,
+      then reads the new deployment's ID from the list.
+    script:
+      playwright: ./scripts/deployments.mjs#createDeployment
+      session: ui
+      idempotent: false
+      mutates: true
+      destructive: false
+      timeout: 30s
+      inputs:
+        name: "{{input.name}}"
+    decide: [name-taken]
+    assert:
+      - type: json.matches
+        path: $.id
+        pattern: ^dep-[0-9]{4}$
+    outputs:
+      id: $.id
+
+  - id: listed
+    title: Check the list shows the new deployment under that ID
+    action:
+      type: browser.read
+      session: ui
+      target: { css: "tr[data-testid=deployment]:has(td:text-is('{{input.name}}')) td:first-child" }
+    assert:
+      - type: browser.visible
+        session: ui
+        target: { role: cell, name: "{{input.name}}", exact: true }
+      - type: json.equals
+        path: $.value
+        value: "{{steps.create.outputs.id}}"
