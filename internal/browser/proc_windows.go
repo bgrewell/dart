@@ -19,7 +19,10 @@ func signalGroup(cmd *exec.Cmd, _ bool) {
 }
 
 // sweep does nothing on Windows.
-func sweep(string) {}
+func sweep(string) []int { return nil }
+
+// alive is never asked on Windows, where sweep kills nothing.
+func alive(int) bool { return false }
 
 // answersPipe gives the helper no pipe on Windows, which cannot pass one:
 // it answers on stdout, and keeps what a script writes there off it.
