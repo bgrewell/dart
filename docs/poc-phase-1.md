@@ -41,6 +41,7 @@ templates. Build it with `make fixture-app`, which writes
 | `GET /api/health` | `200 {"status":"ok"}`, or `503 {"status":"starting"}` during `--ready-after`. |
 | `GET /api/deployments` | `200 [{"id","name","created_at"}]`, oldest first. |
 | `POST /api/deployments` | With `Authorization: Bearer <token>` and `{"name": "..."}`: `201` and the deployment. `401` without a valid token, `400` for a bad body or a name that is empty or over 64 characters, `409` for a name in use, and `429 {"error":"Deployment limit reached"}` at the quota. A refused create leaves nothing behind, in memory or in the file. |
+| `GET /api/whoami` | `200 {"user":"admin"}` with the `fixture_session` cookie a sign-in sets, `401` without one. An HTTP session uses it to check its cookie without reading HTML. |
 | `GET /login`, `POST /login` | The sign-in form. Wrong credentials show "Invalid username or password" (`401`); the `disabled` user sees "Account disabled" (`403`). |
 | `GET /deployments` | The list. Signed out, it redirects to `/login`. |
 | `GET /deployments/new`, `POST /deployments/new` | The create form, with the API's errors shown on the form. |
