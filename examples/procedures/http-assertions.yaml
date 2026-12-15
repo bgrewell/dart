@@ -1,0 +1,133 @@
+# A procedure that checks an HTTP API closely: response headers, how long
+# a request takes, and the shape of the JSON it returns, with the
+# structured assertions http.header, http.duration and json.*.
+#
+# It runs against the fixture app (examples/fixture-app), started by hand
+# with a write token:
+#
+#   make fixture-app
+#   umask 077; token=$(openssl rand -hex 16)
+#   FIXTURE_TOKEN=$token bin/fixture-app --listen 127.0.0.1:8088 --data /tmp/fixture-data.json &
+#   DART_SECRET_FIXTURE_TOKEN=$token dart run examples/procedures/http-assertions.yaml \
+#     --env-value app_url=http://127.0.0.1:8088 --input name=campus-1
+#
+# The first run creates the deployment and ends with outcome created; a
+# second run with the same name ends with outcome name-taken, and its
+# then: step checks there is still exactly one.
+version: 1
+kind: procedure
+
+id: examples.http-assertions
+title: Create a deployment and check the API's responses closely
+description: >
+  Checks the health endpoint's headers and speed, creates a deployment
+  through the API, and checks the shape of what the API returns.
+
+inputs:
+  name:
+    type: string
+    description: The deployment to create
+    example: campus-1
+
+sessions:
+  api:
+    type: http
+    base_url: "{{env.app_url}}"
+    headers:
+      Authorization: "Bearer {{secret.fixture_token}}"
+
+outcomes:
+  created:
+    default: true
+  name-taken:
+    description: A deployment with the name already exists.
+    assert:
+      - type: http.status
+        value: 409
+      - type: json.equals
+        path: $.error
+        value: A deployment with that name already exists
+    then:
+      - id: still-one
+        title: Check there is still exactly one deployment with the name
+        action:
+          type: http.request
+          session: api
+          url: /api/deployments
+        assert:
+          - type: json.count
+            path: "$[?@.name == '{{input.name}}']"
+            equals: 1
+
+steps:
+  - id: health
+    title: Check the API is up, quickly, and answers JSON
+    action:
+      type: http.request
+      session: api
+      url: /api/health
+    assert:
+      - type: http.status
+        value: 200
+      - type: http.header
+        name: content-type
+        matches: ^application/json
+      - type: http.duration
+        max: 2s
+      - type: json.equals
+        path: $
+        value: { status: ok }
+
+  - id: create
+    title: Create the deployment
+    action:
+      type: http.request
+      session: api
+      method: POST
+      url: /api/deployments
+      body: { name: "{{input.name}}" }
+    decide: [name-taken]
+    assert:
+      - type: http.status
+        value: 201
+      - type: json.equals
+        path: $.name
+        value: "{{input.name}}"
+      - type: json.matches
+        path: $.id
+        pattern: ^dep-[0-9]{4}$
+      - type: json.matches
+        path: $.created_at
+        pattern: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}
+      # The same check from the whole response: its status and headers
+      - type: json.equals
+        path: $.status
+        value: 201
+        from: response
+    outputs:
+      id: $.id
+
+  - id: list
+    title: Check the list holds the deployment, once, in shape
+    action:
+      type: http.request
+      session: api
+      url: /api/deployments
+    assert:
+      - type: json.type
+        path: $
+        is: array
+      - type: json.count
+        path: "$[*]"
+        min: 1
+      - type: json.type
+        path: "$[*].id"
+        is: string
+      - type: json.exists
+        path: "$[?@.id == '{{steps.create.outputs.id}}']"
+      - type: json.count
+        path: "$[?@.name == '{{input.name}}']"
+        equals: 1
+      - type: json.exists
+        path: "$[*].password"
+        value: false
