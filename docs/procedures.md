@@ -1153,8 +1153,9 @@ assertions and outputs read like any other document.
 | Key | Meaning |
 |---|---|
 | `run` | The script, relative to the procedure file's directory. It must be a file in that directory or below it: an absolute path, or one that leads out with `..` or a symbolic link, is refused. A missing script is a `dart validate` error. |
-| `playwright` | A browser script. It is validated (the file before `#` must exist) but not run until Phase 2: `dart run` refuses it. |
-| `target` | The node to run on (default `local`). |
+| `playwright` | A function in a JavaScript or TypeScript file, `./scripts/topology.ts#placeGnb`, that runs with a browser session's live page: see [Playwright scripts](#playwright-scripts). |
+| `target` | The node a `run` script runs on (default `local`). A `playwright` script runs on the DART host, and takes no `target`. |
+| `session` | The browser session a `playwright` script runs in (default `browser`). |
 | `timeout` | How long each try may take (default: no limit). |
 | `inputs` | A mapping, resolved like any parameter, keeping its types. |
 | `retries` | How many more times to try a script that failed (default `0`). Needs `idempotent: true`. |
@@ -1252,6 +1253,143 @@ as the try ends. Each entry has every field:
 timed out, and `error` is `null` for a try that succeeded. The stderr log separates the tries' output.
 Retrying runs the script again, so only an idempotent script may be
 retried: `retries` without `idempotent: true` is a validation error.
+
+### Playwright scripts
+
+Some browser work is easier in code than in YAML: a drag onto a canvas,
+a loop over a table, a wait for something only a script can tell. A
+`playwright:` script step runs a JavaScript or TypeScript function with
+the live page of a [browser session](#browser-sessions), the same page
+the `browser.*` steps before and after it use. As with a `run:` script,
+the YAML keeps the intent and the checks, and the script reports what
+it found.
+
+```yaml
+- id: create
+  title: Create the deployment with a script
+  script:
+    playwright: ./scripts/deployments.mjs#createDeployment
+    session: ui
+    timeout: 30s
+    idempotent: false
+    mutates: true
+    destructive: false
+    inputs:
+      name: "{{input.name}}"
+  decide: [name-taken]
+  outputs:
+    id: $.id
+```
+
+```js
+// scripts/deployments.mjs
+export async function createDeployment({ page, inputs, artifactDir, log }) {
+  log(`creating deployment ${inputs.name}`);
+  await page.getByRole('link', { name: 'Create deployment' }).click();
+  await page.getByLabel('Name').fill(inputs.name);
+  await page.getByRole('button', { name: 'Create' }).click();
+  if (await page.getByRole('alert').isVisible()) return { outcome: 'name-taken' };
+  return { id: await page.getByTestId('deployment').last().getByRole('cell').first().innerText() };
+}
+```
+
+- **The file** is relative to the procedure's directory, as a `run:`
+  script's is, and must be a `.ts`, `.js`, `.mjs` or `.cjs` file. After
+  `#` comes the exported function to call, named literally; without
+  `#`, the module's default export is called. Whether the module has
+  that function is checked when the step runs, as only Node can tell:
+  `./scripts/x.mjs#place has no exported function place (its exported
+  functions: a, b)`.
+- **The session** is a browser session, `browser` when the step names
+  none; `dart validate` refuses any other type.
+- `idempotent`, `mutates` and `destructive` are required, `outputs`,
+  `assert` and `decide:` work as for any script, and `target` is
+  refused: the script runs on the DART host, in the browser helper.
+
+**The contract.** DART calls the function in the run's [browser
+helper](#browser), the Node process that drives the browser, with one
+argument:
+
+| Field | Value |
+|---|---|
+| `page` | The session's live Playwright `Page`, as the step before left it. |
+| `context` | The session's Playwright `BrowserContext`. |
+| `inputs` | The step's `inputs`, resolved, as a plain object. |
+| `artifactDir` | A directory whose files are stored in the run record under `files/<step id>/`, as a `run:` script's `DART_ARTIFACTS_DIR`'s are; set when the run keeps a record. |
+| `log` | A function: `log(...)` writes a line to the step's log, as `console.log` formats it. |
+
+Its return value, awaited, is the step's document, exactly as a `run:`
+script's stdout is: it must be one JSON object, and anything else is a
+step error (exit `5`): nothing returned, a value that is not JSON, or
+JSON that is not an object. A top-level `"outcome"` key is a claim of an
+outcome, with [the same rules](#script-steps) as a `run:` script's.
+What the function throws is a step error, with its message, redacted:
+`script ./scripts/x.mjs#place threw: the map would not load`. Where a
+`run:` script reads JSON on stdin and writes it on stdout, a function
+takes its argument and returns its value: that is the same contract,
+for a function that runs inside a process that is already running.
+
+The step's log, `logs/<step id>.stderr.log`, redacted, has what the
+script passed to `log`, what it wrote on stdout with `console.log` or
+`process.stdout.write`, and the stack of what it threw. None of that
+can disturb DART's own conversation with the helper, which runs on a
+pipe of its own. What it writes on stderr goes to the helper's log,
+`logs/browser-helper.log`, which also gets every line of the step's log
+as it is written.
+
+**What it records.** A script step's record, with the script copied into
+`definitions/`, its `attempts` and its `script.attempt` events, as for a
+`run:` script; its `script` names the `playwright` script and its
+`session` and has no `exit_code`, and its `browser` has the page's URL
+and title as the script left them.
+
+**Imports.** The script's own imports resolve as Node resolves them,
+from the script's directory up: a `node_modules` beside the procedure
+works. When nothing there has them, `playwright`, `playwright-core` and
+`@playwright/test` (for `expect`) resolve from where DART found
+Playwright: `DART_PLAYWRIGHT_DIR`, so a script can `import { expect }
+from '@playwright/test'` when that package is installed there too. That
+fallback works for ES modules (`.mjs`, `.ts`, and `.js` in a package
+whose `type` is `module`); a CommonJS script resolves from its own
+directory alone. Use the Playwright version the helper uses, or the page
+a script gets is not the kind it expects.
+
+**Reloading.** Each step imports the script's module anew, so an edit
+made while a run is paused, or between runs, applies on the next step.
+The ES modules it imports in turn are loaded once a run; the CommonJS
+files it requires, other than those in `node_modules`, are loaded anew
+too.
+
+**TypeScript.** Node runs a `.ts` script directly, stripping its types,
+from Node 22.6; Node 22.6 to 23.5 need `--experimental-strip-types`,
+which DART gives it when the run has a TypeScript script. On an older
+Node, pre-flight refuses the run before anything runs:
+`TypeScript playwright: scripts need Node 22.6 or later; this is Node
+20.18.0; use .js/.mjs or upgrade`. Node strips types only: no `enum`,
+`namespace` or parameter properties, and type imports written
+`import type`. JavaScript scripts work on every Node DART's browser
+steps do, Node 20 and later.
+
+**Timeouts and Ctrl-C.** A function running in the helper cannot be
+stopped on its own. When a script runs past its `timeout` (default: no
+limit), or the run is canceled, DART stops the whole helper with every
+browser it started, as in [Browser](#browser), and the step's error
+says so: `script ./x.mjs#place timed out after 30s: the browser helper
+was stopped, with its browsers, as a script's function cannot be
+stopped on its own; later browser steps fail`. The run then ends as
+after any step error; a browser call made after that fails with `the
+browser helper was stopped after step place timed out`, and the
+sessions are closed without error.
+
+**Retries.** A function that throws, or returns no object, is tried
+again, up to `retries` times, after `retry_delay`, in the same session,
+on the page as it left it: only an idempotent script may be retried. A
+try that timed out is not retried, as its session went with the helper.
+
+See [`examples/procedures/browser-script.yaml`](../examples/procedures/browser-script.yaml),
+which signs in with browser steps and creates a deployment in the
+fixture app with
+[`scripts/deployments.mjs`](../examples/procedures/scripts/deployments.mjs).
 
 ### Timeouts and killing
 
@@ -1691,9 +1829,8 @@ with `SIGTERM`, then `SIGKILL`. In an air-gapped site, install Playwright
 and its browsers from a local mirror (`PLAYWRIGHT_BROWSERS_PATH` says
 where the browsers are), or run them elsewhere and `connect` to them.
 
-`script.playwright` steps, which arrive later, will run TypeScript
-directly, which needs Node 22.6 or later; the minimum for browser steps
-may rise to that then.
+[Playwright scripts](#playwright-scripts) in TypeScript need Node 22.6
+or later; JavaScript ones, and every other browser step, need Node 20.
 
 ### Browser sessions
 
