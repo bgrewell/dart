@@ -1,0 +1,90 @@
+# Creates a deployment through the fixture app's API, and checks it two
+# independent ways: the API lists it, and the app's data file on the node
+# holds it. At the deployment quota the API refuses with 429, and the
+# procedure ends with its quota-exceeded outcome, after checking that the
+# refusal left nothing behind.
+version: 1
+kind: procedure
+
+id: fixture.deployments.create
+title: Create a deployment
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.wait-ready]
+description: >
+  Creates a deployment through the API. Created, it must be listed by the
+  API and stored in the app's data file. Refused at the quota, it must not
+  be listed at all.
+
+inputs:
+  name: { type: string, description: The deployment to create, example: campus-1 }
+
+outcomes:
+  success:
+    default: true
+  quota-exceeded:
+    assert:
+      - type: http.status
+        value: 429
+      - type: json.contains
+        path: $.error
+        value: Deployment limit reached
+    then:
+      - id: no-partial-deployment
+        title: Check the refused deployment was not created
+        action:
+          type: http.request
+          url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/deployments"
+        assert:
+          - type: http.status
+            value: 200
+          - type: json.not_contains
+            path: "$[*].name"
+            value: "{{input.name}}"
+
+steps:
+  - id: create
+    title: Create the deployment through the API
+    action:
+      type: http.request
+      method: POST
+      url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/deployments"
+      headers:
+        Authorization: "Bearer {{secret.fixture_token}}"
+      body:
+        name: "{{input.name}}"
+    decide: [quota-exceeded]
+    assert:
+      - type: http.status
+        value: 201
+      - type: json.contains
+        path: $.name
+        value: "{{input.name}}"
+    outputs:
+      id: $.id
+
+  - id: api-lists-it
+    title: Check the API lists the deployment
+    action:
+      type: http.request
+      url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/deployments"
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: "$[*].id"
+        value: "{{steps.create.outputs.id}}"
+      - type: json.contains
+        path: "$[*].name"
+        value: "{{input.name}}"
+
+  - id: stored-on-node
+    title: Check the app's data file on the node holds the deployment
+    action:
+      type: cli.exec
+      target: app
+      command: cat {{env.state_dir}}/data.json
+    assert:
+      - type: json.contains
+        path: "$.deployments[*].name"
+        value: "{{input.name}}"

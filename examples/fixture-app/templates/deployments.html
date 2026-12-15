@@ -1,0 +1,14 @@
+{{template "head" .}}
+<h1>Deployments</h1>
+{{if .Deployments}}
+<table>
+  <thead><tr><th>ID</th><th>Name</th><th>Created</th></tr></thead>
+  <tbody>
+  {{range .Deployments}}<tr data-testid="deployment"><td>{{.ID}}</td><td>{{.Name}}</td><td><time datetime="{{.CreatedAt}}">{{.CreatedAt}}</time></td></tr>
+  {{end}}</tbody>
+</table>
+{{else}}
+<p class="empty">No deployments yet.</p>
+{{end}}
+<p><a href="/deployments/new">Create deployment</a></p>
+{{template "foot" .}}

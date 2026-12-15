@@ -1,0 +1,10 @@
+{{template "head" .}}
+<h1>New deployment</h1>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/deployments/new">
+  <label for="name">Name</label>
+  <input id="name" name="name" maxlength="64" value="{{.Name}}" required>
+  <button class="primary" type="submit">Create</button>
+</form>
+<p><a href="/deployments">Back to deployments</a></p>
+{{template "foot" .}}

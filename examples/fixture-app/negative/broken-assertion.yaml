@@ -1,0 +1,21 @@
+# Deliberately broken: asserts a deployment that was never created. The
+# run fails (exit 1), and its record keeps the response the assertion
+# judged, as evidence of why.
+version: 1
+kind: procedure
+
+id: fixture.negative.broken-assertion
+title: Expect a deployment that does not exist
+
+steps:
+  - id: list
+    title: List the deployments
+    action:
+      type: http.request
+      url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/deployments"
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: "$[*].name"
+        value: never-created

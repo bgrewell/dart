@@ -20,6 +20,12 @@ build: deps
 	[ -d bin ] || mkdir bin
 	GOOS=linux $(GOBUILD) -ldflags "$(LD_FLAGS)" -o bin/$(BINARY_NAME) -v ./cmd/dart
 
+# Builds the fixture app the proof of concept runs against: one static
+# binary, as bin/fixture-app.
+fixture-app:
+	[ -d bin ] || mkdir bin
+	CGO_ENABLED=0 GOOS=linux $(GOBUILD) -trimpath -ldflags "-s -w" -o bin/fixture-app ./examples/fixture-app
+
 clean:
 	$(GOCLEAN)
 	rm -rf bin
@@ -51,7 +57,7 @@ test: fmt-check vet
 	[ -d bin ] || mkdir bin
 	$(GOBUILD) -o bin/dart ./cmd/dart
 	scripts/check-examples.sh bin/dart
-	bin/dart validate examples/procedures examples/environments
+	bin/dart validate examples/procedures examples/environments examples/fixture-app
 
 vet:
 	$(GOCMD) vet ./...

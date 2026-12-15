@@ -1,0 +1,24 @@
+# A script that claims an outcome its step does not decide. That is a
+# step error (exit 5), not a pass and not the claimed outcome.
+version: 1
+kind: procedure
+
+id: fixture.negative.bad-claim
+title: Report health through a script that claims too much
+
+outcomes:
+  healthy:
+    default: true
+  degraded: {}
+
+steps:
+  - id: health
+    title: Read health through a script
+    script:
+      run: scripts/claim-maintenance.sh
+      target: app
+      timeout: 30s
+      idempotent: true
+      mutates: false
+      destructive: false
+    decide: [degraded]

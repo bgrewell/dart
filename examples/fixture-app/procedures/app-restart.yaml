@@ -1,0 +1,80 @@
+# Restarts the fixture app, keeping its data, and waits until it is ready
+# again. The deployments it had must survive.
+version: 1
+kind: procedure
+
+id: fixture.app.restart
+title: Restart the fixture app
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.start]
+
+inputs:
+  max_deployments: { type: integer, description: The deployment quota (0 for none), default: 0 }
+  clock: { type: string, description: A fixed time for every created_at, default: "2026-12-01T09:00:00Z" }
+
+steps:
+  - id: locate
+    title: Find the app's files on the node
+    # Scripts run in a directory of their own, so they get absolute paths
+    action:
+      type: cli.exec
+      target: app
+      command: |
+        mkdir -p {{env.state_dir}}
+        printf '{"state_dir": "%s", "binary": "%s/%s"}\n' "$(cd {{env.state_dir}} && pwd)" "$(cd "$(dirname {{env.binary}})" && pwd)" "$(basename {{env.binary}})"
+    outputs:
+      state_dir: $.state_dir
+      binary: $.binary
+
+  - id: stop
+    title: Stop the app
+    script:
+      run: scripts/stop.sh
+      target: app
+      timeout: 30s
+      idempotent: true
+      mutates: true
+      destructive: false
+      inputs:
+        state_dir: "{{steps.locate.outputs.state_dir}}"
+    assert:
+      - type: output.equals
+        path: $.stopped
+        value: true
+
+  - id: start
+    title: Start it again on the same data
+    script:
+      run: scripts/start.sh
+      target: app
+      timeout: 30s
+      idempotent: false
+      mutates: true
+      destructive: false
+      inputs:
+        binary: "{{steps.locate.outputs.binary}}"
+        state_dir: "{{steps.locate.outputs.state_dir}}"
+        listen: "{{env.listen}}"
+        max_deployments: "{{input.max_deployments}}"
+        clock: "{{input.clock}}"
+        token: "{{secret.fixture_token}}"
+
+  - id: wait
+    title: Wait for it to be ready
+    script:
+      run: scripts/wait-ready.sh
+      target: app
+      timeout: 1m
+      idempotent: true
+      mutates: false
+      destructive: false
+      retries: 2
+      retry_delay: 1s
+      inputs:
+        url: "http://127.0.0.1:{{env.port}}/api/health"
+        wait_seconds: 20
+    assert:
+      - type: output.equals
+        path: $.status
+        value: ok

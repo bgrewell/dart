@@ -1,0 +1,37 @@
+# Checks a deployment exists, through the API and in the app's data file.
+# Run after a restart, it shows the deployment was persisted.
+version: 1
+kind: procedure
+
+id: fixture.deployments.check
+title: Check a deployment exists
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.wait-ready]
+
+inputs:
+  name: { type: string, description: The deployment, example: campus-1 }
+
+steps:
+  - id: api-lists-it
+    title: Check the API lists the deployment
+    action:
+      type: http.request
+      url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/deployments"
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: "$[*].name"
+        value: "{{input.name}}"
+
+  - id: stored-on-node
+    title: Check the app's data file holds the deployment
+    action:
+      type: cli.exec
+      target: app
+      command: cat {{env.state_dir}}/data.json
+    assert:
+      - type: json.contains
+        path: "$.deployments[*].name"
+        value: "{{input.name}}"

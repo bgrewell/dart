@@ -1,0 +1,42 @@
+# Stops the fixture app. Safe to run when it is not running.
+version: 1
+kind: procedure
+
+id: fixture.app.stop
+title: Stop the fixture app
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.start]
+
+steps:
+  - id: locate
+    title: Find the app's files on the node
+    # Scripts run in a directory of their own, so they get absolute paths
+    action:
+      type: cli.exec
+      target: app
+      command: |
+        mkdir -p {{env.state_dir}}
+        printf '{"state_dir": "%s", "binary": "%s/%s"}\n' "$(cd {{env.state_dir}} && pwd)" "$(cd "$(dirname {{env.binary}})" && pwd)" "$(basename {{env.binary}})"
+    outputs:
+      state_dir: $.state_dir
+      binary: $.binary
+
+  - id: stop
+    title: Stop the app through its pid file
+    script:
+      run: scripts/stop.sh
+      target: app
+      timeout: 30s
+      idempotent: true
+      mutates: true
+      destructive: false
+      inputs:
+        state_dir: "{{steps.locate.outputs.state_dir}}"
+
+  - id: gone
+    title: Check nothing answers on the app's port
+    action:
+      type: cli.exec
+      target: app
+      command: "! curl -s --max-time 2 http://127.0.0.1:{{env.port}}/api/health && ! wget -q -T 2 -O - http://127.0.0.1:{{env.port}}/api/health"

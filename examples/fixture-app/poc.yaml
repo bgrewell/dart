@@ -1,0 +1,49 @@
+# The Phase 1 proof of concept: provision, wait, create, verify, a
+# negative outcome, persistence across a restart, and cleanup, against
+# the fixture app. Runs unchanged on env-local.yaml and env-lxd.yaml.
+#
+#   make fixture-app
+#   echo "fixture_token: $(openssl rand -hex 16)" > fixture-secrets.yaml
+#   dart test examples/fixture-app/poc.yaml --path examples/fixture-app \
+#     --env examples/fixture-app/env-local.yaml --secrets fixture-secrets.yaml
+#
+# The cases share one app and one data file, and run in this order: each
+# depends on the state the ones before it left. dart test runs every case
+# whatever the others do, so stop runs last even when a case fails.
+version: 1
+kind: suite
+
+id: fixture.poc
+title: Fixture app proof of concept
+
+cases:
+  - id: install
+    procedure: fixture.app.install
+  - id: start
+    procedure: fixture.app.start
+    inputs:
+      # One deployment allowed, so the second create hits the quota
+      max_deployments: 1
+      ready_after: 3s
+  - id: wait-ready
+    procedure: fixture.app.wait-ready
+  - id: create
+    procedure: fixture.deployments.create
+    inputs:
+      name: campus-1
+  - id: restart
+    procedure: fixture.app.restart
+    inputs:
+      max_deployments: 1
+  - id: persisted
+    procedure: fixture.deployments.check
+    inputs:
+      name: campus-1
+  - id: over-quota
+    procedure: fixture.deployments.create
+    inputs:
+      name: campus-2
+    expect:
+      outcome: quota-exceeded
+  - id: stop
+    procedure: fixture.app.stop

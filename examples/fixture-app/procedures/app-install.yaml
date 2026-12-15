@@ -1,0 +1,19 @@
+# Puts the fixture app where the environment runs it. What that takes
+# depends on the environment, so the command and the node it runs on are
+# its values: env-local.yaml only checks the binary is built, and
+# env-lxd.yaml pushes it into the container with the lxc CLI, on this
+# machine.
+version: 1
+kind: procedure
+
+id: fixture.app.install
+title: Install the fixture app
+description: Runs the environment's install command.
+
+steps:
+  - id: install
+    title: Install the fixture app
+    action:
+      type: cli.exec
+      target: "{{env.install_target}}"
+      command: "{{env.install_command}}"
