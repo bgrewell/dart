@@ -13,7 +13,11 @@
 #
 # The first run creates the deployment and ends with outcome created; a
 # second run with the same name ends with outcome name-taken, and its
-# then: step checks there is still exactly one.
+# then: step checks there is still exactly one. As name-taken is not the
+# expected outcome, that run exits 1, unless it is told to expect it:
+#
+#   DART_SECRET_FIXTURE_TOKEN=$token dart run examples/procedures/http-assertions.yaml \
+#     --env-value app_url=http://127.0.0.1:8088 --input name=campus-1 --expect-outcome name-taken
 version: 1
 kind: procedure
 
