@@ -103,6 +103,9 @@ type Action struct {
 	Run     ActionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// Exclusive lists groups of parameters of which at most one may be
+	// given, whether as a literal or a reference; optional.
+	Exclusive [][]string
 	// Preflight checks parameters, as resolved before the run, against
 	// the run's setting, such as the nodes it has; optional. A parameter
 	// that cannot be resolved yet, as it waits for a step's outputs, is
@@ -232,7 +235,9 @@ func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 	if !ok || a.Internal {
 		return nil, false
 	}
-	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+	return func(p map[string]any) []Problem {
+		return append(checkExclusive(a.Exclusive, p), checkParams(a.Params, a.Check, p)...)
+	}, true
 }
 
 // Requires implements procedure.ReadCatalog: the kind of result an
@@ -272,6 +277,24 @@ func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
 	return func(p map[string]any) []Problem {
 		return append(checkOneOf(a.OneOf, p), checkParams(a.Params, a.Check, p)...)
 	}, true
+}
+
+// checkExclusive checks that at most one parameter of each group is
+// given.
+func checkExclusive(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		var given []string
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				given = append(given, name)
+			}
+		}
+		if len(given) > 1 {
+			problems = append(problems, Problem{Param: given[1], Message: "give " + strings.Join(g, " or ") + ", not more than one"})
+		}
+	}
+	return problems
 }
 
 // checkOneOf checks that exactly one parameter of each group is given.
