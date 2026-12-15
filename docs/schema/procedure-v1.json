@@ -185,7 +185,7 @@
       "items": { "$ref": "#/$defs/call" }
     },
     "session": {
-      "description": "A session: its type and that type's parameters. The browser type arrives in a later Phase 2 PR.",
+      "description": "A session: its type and that type's parameters.",
       "type": "object",
       "required": ["type"],
       "properties": {
@@ -202,6 +202,30 @@
               "cookies": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }], "description": "Keep cookies from step to step (default true)." },
               "insecure_tls": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }] },
               "timeout": { "anyOf": [{ "$ref": "#/$defs/duration" }, { "$ref": "#/$defs/reference" }] }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "browser" } } },
+          "then": {
+            "properties": {
+              "type": true,
+              "engine": { "anyOf": [{ "enum": ["chromium", "firefox", "webkit"] }, { "$ref": "#/$defs/reference" }], "description": "The browser engine (default chromium)." },
+              "headless": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/reference" }], "description": "Run without a window (default true)." },
+              "base_url": { "type": "string", "description": "An absolute http or https URL that browser.goto's relative URLs resolve against." },
+              "viewport": {
+                "type": "object",
+                "required": ["width", "height"],
+                "properties": {
+                  "width": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "$ref": "#/$defs/reference" }] },
+                  "height": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "$ref": "#/$defs/reference" }] }
+                },
+                "additionalProperties": false
+              },
+              "locale": { "type": "string" },
+              "timezone": { "type": "string" },
+              "connect": { "type": "string", "description": "A Playwright browser server's ws:// or wss:// endpoint to run in, instead of launching a browser." }
             },
             "additionalProperties": false
           }

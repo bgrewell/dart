@@ -28,16 +28,27 @@ func realDriver(t *testing.T) (*Driver, *safeLog) {
 		node = "node"
 	}
 	if _, err := exec.LookPath(node); err != nil {
-		t.Skip("browser integration tests need Node: " + err.Error())
+		skipBrowser(t, "browser integration tests need Node: "+err.Error())
 	}
 	dir := os.Getenv("DART_PLAYWRIGHT_DIR")
 	if dir == "" {
-		t.Skip("browser integration tests need Playwright: set DART_PLAYWRIGHT_DIR")
+		skipBrowser(t, "browser integration tests need Playwright: set DART_PLAYWRIGHT_DIR")
 	}
 	log := &safeLog{}
 	d := New(Options{Node: node, PlaywrightDir: dir, Log: log})
 	t.Cleanup(func() { _ = d.Close(context.Background()) })
 	return d, log
+}
+
+// skipBrowser skips a test that needs a browser, or fails it when
+// DART_BROWSER_TESTS is require, as in CI, so a broken setup is not
+// mistaken for a pass.
+func skipBrowser(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("DART_BROWSER_TESTS") == "require" {
+		t.Fatal(why)
+	}
+	t.Skip(why)
 }
 
 const testPage = `<!DOCTYPE html><html><head><title>Sign in</title></head><body>

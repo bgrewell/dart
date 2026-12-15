@@ -1,0 +1,19 @@
+version: 1
+kind: procedure
+id: schema.browser
+title: A browser session with every parameter
+sessions:
+  ui:
+    type: browser
+    engine: firefox
+    headless: false
+    base_url: "{{env.app_url}}"
+    viewport: { width: 1280, height: 720 }
+    locale: en-GB
+    timezone: Europe/London
+  remote: { type: browser, engine: "{{input.engine}}", connect: "ws://browsers:3000/" }
+steps:
+  - id: go
+    title: Go
+    action: { type: browser.goto, session: ui, url: / }
+    assert: [{ type: browser.visible, session: remote, target: { role: button, name: Save, exact: true } }]

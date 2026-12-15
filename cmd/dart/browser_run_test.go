@@ -31,13 +31,24 @@ func needBrowser(t *testing.T) string {
 		node = "node"
 	}
 	if _, err := exec.LookPath(node); err != nil {
-		t.Skip("browser integration tests need Node: " + err.Error())
+		skipBrowser(t, "browser integration tests need Node: "+err.Error())
 	}
 	dir := os.Getenv("DART_PLAYWRIGHT_DIR")
 	if dir == "" {
-		t.Skip("browser integration tests need Playwright: set DART_PLAYWRIGHT_DIR")
+		skipBrowser(t, "browser integration tests need Playwright: set DART_PLAYWRIGHT_DIR")
 	}
 	return dir
+}
+
+// skipBrowser skips a test that needs a browser, or fails it when
+// DART_BROWSER_TESTS is require, as in CI, so a broken setup is not
+// mistaken for a pass.
+func skipBrowser(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("DART_BROWSER_TESTS") == "require" {
+		t.Fatal(why)
+	}
+	t.Skip(why)
 }
 
 // startFixtureApp builds and starts the fixture app with an admin

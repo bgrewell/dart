@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: schema.browser-bad
+title: A browser session with a parameter it does not take
+sessions:
+  ui: { type: browser, engine: edge, cookies: false }
+steps:
+  - { id: go, title: Go, action: { type: browser.goto, session: ui, url: / } }

@@ -82,6 +82,47 @@ jobs:
           bin/dart run examples/procedures/http-assertions.yaml --env-value app_url=$url --input name=ci-1 \
             --expect-outcome name-taken --artifacts-dir poc-artifacts/http-assertions-again
 
+      # Phase 2 browser: Node and Playwright, which DART needs only for
+      # browser steps, with Playwright pinned to the version DART is tested
+      # with. DART_BROWSER_TESTS=require fails the browser tests, rather
+      # than skipping them, should the setup be missing.
+      - name: Setup Node
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install Playwright
+        if: ${{ !cancelled() }}
+        run: |
+          dir="$RUNNER_TEMP/playwright"
+          mkdir -p "$dir"
+          cd "$dir"
+          npm init -y >/dev/null
+          npm i --no-audit --no-fund playwright@1.65.2
+          npx playwright install --with-deps chromium
+          echo "DART_PLAYWRIGHT_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Run the browser integration tests
+        if: ${{ !cancelled() }}
+        env:
+          DART_BROWSER_TESTS: require
+        run: go test -race -count=1 -run 'Real|Browser' ./internal/browser/ ./cmd/dart/
+
+      # Sign in, create a deployment and see it, in a browser, against a
+      # fixture app of its own
+      - name: Run the browser example
+        if: ${{ !cancelled() }}
+        run: |
+          umask 077
+          pw=$(openssl rand -hex 12)
+          FIXTURE_ADMIN_PASSWORD="$pw" bin/fixture-app --listen 127.0.0.1:18091 --data "$RUNNER_TEMP/browser-data.json" &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for i in $(seq 50); do curl -fs http://127.0.0.1:18091/api/health >/dev/null && break; sleep 0.1; done
+          DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/browser-signin.yaml \
+            --env-value app_url=http://127.0.0.1:18091 --input name=ci-browser-1 --artifacts-dir poc-artifacts/browser-signin
+
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app
         if: ${{ always() }}
