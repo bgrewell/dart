@@ -9,15 +9,26 @@
 // code "unsupported", so DART can tell what an older helper lacks.
 // stderr is a log, which DART redacts before it records it. The helper
 // never logs a request's parameters, which can hold secrets.
+//
+// Files the helper makes, screenshots, DOM snapshots and traces, it
+// writes beside itself, in DART's private directory, and answers with
+// their paths; DART moves them into the run record.
 
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const PROTOCOL = 1;
 
-const sessions = new Map(); // name -> { context, page, browser, ownsBrowser, engine }
+// OUT is the helper's own directory, where it writes the files it makes.
+const OUT = path.dirname(fileURLToPath(import.meta.url));
+// MAX_EVENTS bounds the console messages, and the requests, a session
+// keeps between two pulls of its events; the rest are counted.
+const MAX_EVENTS = 5000;
+
+const sessions = new Map(); // name -> { context, page, browser, ownsBrowser, engine, tracing, events }
 const launched = new Map(); // engine and headless -> Promise<Browser>
 let pw = null;
 
@@ -128,27 +139,84 @@ const OPS = {
     if (p.viewport) options.viewport = p.viewport;
     if (p.locale) options.locale = p.locale;
     if (p.timezone) options.timezoneId = p.timezone;
+    if (p.device_scale_factor) options.deviceScaleFactor = p.device_scale_factor;
+    if (p.color_scheme) options.colorScheme = p.color_scheme;
+    if (p.reduced_motion) options.reducedMotion = p.reduced_motion;
     let context;
     try {
       context = await browser.newContext(options);
+      if (p.trace) await context.tracing.start({ screenshots: true, snapshots: true });
     } catch (e) {
+      if (context) await context.close().catch(() => {});
       if (ownsBrowser) await browser.close().catch(() => {});
       throw e;
     }
     const page = await context.newPage();
-    sessions.set(p.session, { context, page, browser, ownsBrowser, engine });
+    const s = { context, page, browser, ownsBrowser, engine, tracing: !!p.trace, events: newEvents() };
+    watch(s);
+    sessions.set(p.session, s);
     log(`opened session ${p.session} (${engine} ${browser.version()})`);
     return { engine, browser_version: browser.version() };
   },
 
+  // close ends a session. A session that traces stops tracing first,
+  // and keeps the trace when DART asks, in trace-<n>.zip.
   async close(p) {
     const s = sessions.get(p.session);
     if (!s) return {};
     sessions.delete(p.session);
+    const out = {};
+    if (s.tracing) {
+      try {
+        if (p.keep_trace) {
+          out.trace = outFile('trace', 'zip');
+          await s.context.tracing.stop({ path: out.trace });
+        } else {
+          await s.context.tracing.stop();
+        }
+      } catch (e) {
+        delete out.trace;
+        out.trace_error = plain(e.message).split('\n')[0];
+      }
+    }
     await s.context.close();
     if (s.ownsBrowser) await s.browser.close();
     log(`closed session ${p.session}`);
-    return {};
+    return out;
+  },
+
+  // screenshot takes a PNG of the page, the whole of it with full_page,
+  // or of the target, with each of mask's targets covered, into
+  // screenshot-<n>.png.
+  async screenshot(p) {
+    const s = session(p);
+    const file = outFile('screenshot', 'png');
+    const options = { path: file, timeout: p.timeout_ms, animations: 'disabled', caret: 'hide' };
+    options.mask = (p.mask || []).map((t) => locate(s.page, t));
+    if (p.target) {
+      await locate(s.page, p.target).screenshot(options);
+    } else {
+      await s.page.screenshot({ ...options, fullPage: !!p.full_page });
+    }
+    return { path: file, url: s.page.url(), title: await title(s.page) };
+  },
+
+  // content saves the page's HTML, as the browser has it now, into
+  // content-<n>.html.
+  async content(p) {
+    const s = session(p);
+    const file = outFile('content', 'html');
+    fs.writeFileSync(file, await s.page.content(), { mode: 0o600 });
+    return { path: file, url: s.page.url(), title: await title(s.page) };
+  },
+
+  // events returns the console messages and requests a session has seen
+  // since it was last asked, and forgets them.
+  async events(p) {
+    const s = session(p);
+    const out = s.events;
+    s.events = newEvents();
+    return out;
   },
 
   async goto(p) {
@@ -163,10 +231,19 @@ const OPS = {
     return state(s, p);
   },
 
+  // fill fills the target. For a secret, DART asks what the field is, so
+  // it can warn when the field shows what was typed.
   async fill(p) {
     const s = session(p);
-    await locate(s.page, p.target).fill(p.value, { timeout: p.timeout_ms });
-    return state(s, p);
+    const loc = locate(s.page, p.target);
+    await loc.fill(p.value, { timeout: p.timeout_ms });
+    const out = {};
+    if (p.secret) {
+      out.input_type = await loc
+        .evaluate((e) => (e instanceof HTMLInputElement ? e.type : e.tagName.toLowerCase()), null, { timeout: p.timeout_ms })
+        .catch(() => '');
+    }
+    return { ...(await state(s, p)), ...out };
   },
 
   async select(p) {
@@ -238,6 +315,54 @@ const OPS = {
     return {};
   },
 };
+
+let files = 0;
+function outFile(kind, ext) {
+  files += 1;
+  return path.join(OUT, `${kind}-${files}.${ext}`);
+}
+
+function newEvents() {
+  return { console: [], network: [], dropped_console: 0, dropped_network: 0 };
+}
+
+function keep(s, list, entry) {
+  if (s.events[list].length >= MAX_EVENTS) {
+    s.events[`dropped_${list}`] += 1;
+    return;
+  }
+  s.events[list].push(entry);
+}
+
+// watch records a session's console messages and page errors, and its
+// requests: the method, URL, status and duration of each, never a header
+// or a body.
+function watch(s) {
+  const started = new WeakMap();
+  s.page.on('console', (m) => {
+    const where = m.location() || {};
+    keep(s, 'console', { time: new Date().toISOString(), level: m.type(), text: m.text(), url: where.url || undefined });
+  });
+  s.page.on('pageerror', (e) => {
+    keep(s, 'console', { time: new Date().toISOString(), level: 'error', source: 'pageerror', text: plain(e && e.message ? e.message : e) });
+  });
+  s.context.on('request', (r) => started.set(r, Date.now()));
+  const done = (r, status, failure) => {
+    const begun = started.get(r);
+    const entry = { time: new Date().toISOString(), method: r.method(), url: r.url(), resource_type: r.resourceType() };
+    if (status !== undefined) entry.status = status;
+    if (failure) entry.failure = failure;
+    if (begun !== undefined) entry.duration_ms = Date.now() - begun;
+    keep(s, 'network', entry);
+  };
+  s.context.on('requestfinished', (r) => {
+    r.response().then(
+      (res) => done(r, res ? res.status() : undefined),
+      () => done(r),
+    );
+  });
+  s.context.on('requestfailed', (r) => done(r, undefined, (r.failure() || {}).errorText || 'failed'));
+}
 
 function session(p) {
   const s = sessions.get(p.session);
