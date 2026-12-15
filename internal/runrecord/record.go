@@ -234,6 +234,16 @@ func (r *Recorder) StepLogs(step string) engine.LogSink {
 	return &logSink{r: r, step: step}
 }
 
+// AddRunLog stores data, redacted, as logs/<name>.log: a log of the run
+// rather than of a step, such as the browser helper's.
+func (r *Recorder) AddRunLog(name string, data []byte) (string, error) {
+	recPath := LogsDir + "/" + name + ".log"
+	if err := r.writeRecordFile(recPath, []byte(r.opts.Redactor.String(string(data))), fileInfo{kind: KindLog, source: SourceDART, sensitivity: SensitivityRedacted, mediaType: "text/plain"}); err != nil {
+		return "", fmt.Errorf("storing %s: %w", recPath, err)
+	}
+	return recPath, nil
+}
+
 // StepAPI returns where step stores its HTTP exchanges:
 // api/<step id>.json, then api/<step id>-2.json and on for each further
 // exchange of the step.

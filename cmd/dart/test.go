@@ -180,7 +180,8 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		reportDefinitionErrors(envIssues, f.format, stdout)
 		return exitcode.Usage
 	}
-	reg, err := newRegistry(pe.actionOptions(actions.Options{}, env))
+	host := newBrowserHost(env)
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Browser: host}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -262,7 +263,7 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		return exitcode.Infrastructure
 	}
 	st := &suiteRun{
-		flags: f, env: env, suite: suite, runID: runID, rec: rec, redactor: redactor, reg: reg,
+		flags: f, env: env, suite: suite, runID: runID, rec: rec, redactor: redactor, reg: reg, browser: host,
 		definitions: definitions, stdout: stdout, stderr: stderr, environment: pe,
 		meta: runrecord.Meta{Build: buildMeta(version, rev, date, debug.ReadBuildInfo), Environment: pe.meta()},
 	}
@@ -302,13 +303,15 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 
 // suiteRun is a suite run in progress.
 type suiteRun struct {
-	flags       *testFlags
-	env         runEnv
-	suite       *procedure.Suite
-	runID       string
-	rec         *runrecord.Recorder
-	redactor    *engine.Redactor
-	reg         *engine.Registry
+	flags    *testFlags
+	env      runEnv
+	suite    *procedure.Suite
+	runID    string
+	rec      *runrecord.Recorder
+	redactor *engine.Redactor
+	reg      *engine.Registry
+	// browser gives each case its own browser helper
+	browser     *browserHost
 	resolver    *engine.Resolver
 	secrets     *engine.Secrets
 	secretNames map[string]bool
@@ -473,7 +476,7 @@ func (st *suiteRun) runCase(ctx context.Context, sc *suiteCase, cr *engine.CaseR
 		doc: sc.doc, contributors: sc.contributors, plan: sc.plan, reg: st.reg,
 		inputs: inputs, env: st.resolver.Env, secrets: st.secrets,
 		lookupOS: st.env.lookupEnv, dir: filepath.Join(st.rec.Dir(), runrecord.CasesDir, sc.c.ID),
-		redactor: st.redactor, warn: st.stderr, environment: st.environment, sharedEnv: true,
+		redactor: st.redactor, warn: st.stderr, environment: st.environment, sharedEnv: true, browser: st.browser,
 	})
 	if prep.setup != nil {
 		for _, n := range prep.setup.resolver.SecretNames() {

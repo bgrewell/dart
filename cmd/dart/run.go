@@ -221,7 +221,8 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		reportDefinitionErrors(envIssues, f.format, stdout)
 		return exitcode.Usage
 	}
-	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer}, env))
+	host := newBrowserHost(env)
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer, Browser: host}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -256,7 +257,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	prep := prepareRun(runRequest{
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
-		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe,
+		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe, browser: host,
 	})
 	switch {
 	case prep.dirErr != nil:
@@ -393,6 +394,8 @@ type runRequest struct {
 	// sharedEnv is set when a suite sets the environment up and cleans it
 	// up, around every case
 	sharedEnv bool
+	// browser gives the run its browser helper; nil when it has none
+	browser *browserHost
 }
 
 // preparedRun is a run ready to start, or why it cannot.
@@ -443,7 +446,7 @@ func prepareRun(req runRequest) preparedRun {
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv}
+	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser}
 	if err := errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver)); err != nil {
 		msg := req.redactor.String(err.Error())
 		result, recordErr := recordRefused(setup, msg)
@@ -501,6 +504,8 @@ type runSetup struct {
 	shared      bool
 	// onEvent, when set, sees each event after it is recorded
 	onEvent func(engine.Event)
+	// browser gives the run its browser helper; nil when it has none
+	browser *browserHost
 }
 
 // executeRun runs the plan and finishes its record, whatever happens: a
@@ -514,6 +519,12 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	var seen []*engine.StepResult
 	errs := []error{}
 	finish := func(r *engine.RunResult, completion runrecord.Completion) {
+		if s.browser != nil {
+			// The run's sessions are closed: the helper ends with the run
+			drivers, err := s.browser.end(rec)
+			s.meta.Drivers = drivers
+			errs = append(errs, err)
+		}
 		if !s.shared {
 			errs = append(errs, s.environment.write(rec))
 		}
@@ -550,6 +561,9 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	}()
 
 	errs = append(errs, addDefinitions(rec, s.contributors)...)
+	if s.browser != nil {
+		s.browser.begin(filepath.Dir(s.doc.Path))
+	}
 	opts := []engine.ExecutorOption{
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),
