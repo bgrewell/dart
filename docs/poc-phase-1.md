@@ -71,9 +71,13 @@ and each relies on what the ones before it left: `create` needs the app
 `start` started, `over-quota` needs the deployment `create` made. The
 evolution plan (8.4) warns against hidden reliance on order, so the
 dependencies are written down: each procedure names the one it runs
-after in `requires:`, which `dart validate` checks. `dart test` runs the
-cases in the suite's order, and runs every case whatever the others do,
-so `stop` runs even when a case fails.
+after in `requires:`. `dart validate` checks those names only so far:
+it rejects a cycle, and warns about a name that is not a loaded
+procedure. It does **not** check that the suite lists its cases in an
+order that honours `requires:`; moving `wait-ready` above `install` in
+`poc.yaml` still validates cleanly. The order is the suite's, as
+written. `dart test` runs the cases in that order, and runs every case
+whatever the others do, so `stop` runs even when a case fails.
 
 Self-contained cases, each starting and stopping its own app, would be
 independent of order, but would also re-run the slow parts in every
@@ -188,7 +192,7 @@ The criteria of the evolution plan, section 20.2:
 | A script step's outputs are asserted in YAML, and a script reporting an outcome not listed in its step's `decide:` is an error. | Met | `wait-ready` asserts `$.status` and records `ready_at` and `attempts`; `negative/bad-claim.yaml` exits `5`. |
 | A manual step in a non-interactive run is marked `blocked`, and the run ends `incomplete`, not passed. | Met | `negative/manual-check.yaml`: exit `4`. |
 | Failed runs do not silently publish new verified documentation. | Deferred | Phase 3: nothing is published yet. |
-| Sensitive inputs are not present in published artifacts or ordinary result output. | Met | The token reaches the app through a secret, and is `***` everywhere in the records; the negative checks look for it in every file. |
+| Sensitive inputs are not present in published artifacts or ordinary result output. | Met | The token reaches the app through a secret and is never written to the record: the request's `Authorization` header and the script's inputs are not recorded, and any output that did carry it would be redacted to `***`. The negative checks look for the token in every file of every run directory, and CI's uploaded records do not contain it. |
 | Existing representative DART tests continue to work or have a documented migration path. | Met | CI checks every legacy example suite, and the legacy runner's output was compared before and after the Phase 1 changes. |
 
 20.1 steps 3 to 6 (sign in, create through the UI, screenshots, see it
