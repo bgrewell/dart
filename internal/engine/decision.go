@@ -45,7 +45,7 @@ func (e *Executor) decide(ctx context.Context, ps *PlanStep, sr *StepResult, obs
 	e.emit(Event{Type: EventDecisionStarted, Step: ps.Step.ID, Message: msg})
 	start := e.now()
 	for n := 1; ; n++ {
-		round := DecisionRound{Round: n, AtMS: e.now().Sub(start).Milliseconds(), Sets: e.round(ps, obs, claim)}
+		round := DecisionRound{Round: n, AtMS: e.now().Sub(start).Milliseconds(), Sets: e.round(ctx, ps, obs, claim)}
 		d.Rounds = append(d.Rounds, round)
 		var passed []string
 		for _, set := range round.Sets {
@@ -121,16 +121,16 @@ func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, rou
 
 // round evaluates every set a decision weighs, the step's own first.
 // When the script claimed an outcome, it evaluates that outcome's alone.
-func (e *Executor) round(ps *PlanStep, obs *Observation, claim string) []SetEvaluation {
+func (e *Executor) round(ctx context.Context, ps *PlanStep, obs *Observation, claim string) []SetEvaluation {
 	var sets []SetEvaluation
 	if claim == "" {
-		sets = append(sets, e.evalSet(SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs))
+		sets = append(sets, e.evalSet(ctx, ps.Step.ID, false, SetHappyPath, ps.Step.Assert, ps.Asserts, ps.implicitCheck(), obs))
 	}
 	for _, o := range ps.Decide {
 		if claim != "" && o.Outcome.Name != claim {
 			continue
 		}
-		sets = append(sets, e.evalSet(o.Outcome.Name, o.Outcome.Assert, o.Asserts, nil, obs))
+		sets = append(sets, e.evalSet(ctx, ps.Step.ID, false, o.Outcome.Name, o.Outcome.Assert, o.Asserts, nil, obs))
 	}
 	return sets
 }

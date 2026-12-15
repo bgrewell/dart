@@ -184,3 +184,15 @@ func closeSession(sess Session) (err error) {
 	}
 	return sess.Close()
 }
+
+// peek returns the session called name if it is open, without opening
+// it.
+func (s *sessionSet) peek(name string) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, false
+	}
+	sess, ok := s.open[name]
+	return sess, ok
+}

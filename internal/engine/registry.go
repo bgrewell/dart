@@ -126,6 +126,27 @@ type Action struct {
 // AssertionFunc judges an observation with resolved parameters.
 type AssertionFunc func(obs *Observation, params Params) Verdict
 
+// LiveAssertionFunc judges the system as it is now, such as a browser
+// page, rather than the step's observation alone.
+type LiveAssertionFunc func(ctx context.Context, live LiveContext, params Params) Verdict
+
+// LiveContext is what a live assertion can look at.
+type LiveContext struct {
+	// Step is the step whose assertions are evaluated; "" for the default
+	// outcome's final check.
+	Step string
+	// Observation is the step's, or for the final check the last step's;
+	// it can be nil.
+	Observation *Observation
+	// Wait says the assertion may poll until its own timeout: in a step's
+	// assert:, a then: step and the final check. At a decision point it
+	// is false: the assertion looks once, and the decision polls.
+	Wait bool
+	// Session returns the run's session called name if it is open,
+	// without opening it.
+	Session func(name string) (Session, bool)
+}
+
 // Assertion is a registered assertion type.
 type Assertion struct {
 	Name        string
@@ -148,8 +169,15 @@ type Assertion struct {
 	// evaluating it again can give another answer. A decision point with a
 	// live assertion polls until one set passes or it times out; one
 	// without decides in a single round. No Phase 1 assertion is live, so
-	// Phase 1 decision points are single-shot.
+	// Phase 1 decision points are single-shot. An assertion with LiveEval
+	// is live.
 	Live bool
+	// LiveEval, when set, judges in place of Eval, with a context and
+	// access to the run's open sessions.
+	LiveEval LiveAssertionFunc
+	// Session is the session type the assertion's session parameter
+	// names, such as browser; empty when it reads no session.
+	Session string
 }
 
 // Verdict is the result of judging an observation.
@@ -193,8 +221,11 @@ func (r *Registry) AddAction(a Action) error {
 
 // AddAssertion registers an assertion type.
 func (r *Registry) AddAssertion(a Assertion) error {
-	if a.Name == "" || a.Eval == nil {
-		return fmt.Errorf("assertion %q needs a name and an Eval function", a.Name)
+	if a.Name == "" || (a.Eval == nil && a.LiveEval == nil) {
+		return fmt.Errorf("assertion %q needs a name and an Eval or LiveEval function", a.Name)
+	}
+	if a.LiveEval != nil {
+		a.Live = true
 	}
 	if _, dup := r.assertions[a.Name]; dup {
 		return fmt.Errorf("assertion %q is already registered", a.Name)
@@ -244,6 +275,20 @@ func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 	return func(p map[string]any) []Problem {
 		return append(checkExclusive(a.Exclusive, p), checkParams(a.Params, a.Check, p)...)
 	}, true
+}
+
+// AssertionSession implements procedure.AssertionSessionCatalog.
+func (r *Registry) AssertionSession(assertion string) string {
+	if a, ok := r.assertions[assertion]; ok {
+		return a.Session
+	}
+	return ""
+}
+
+// LiveAssertion implements procedure.LiveCatalog.
+func (r *Registry) LiveAssertion(assertion string) bool {
+	a, ok := r.assertions[assertion]
+	return ok && a.Live
 }
 
 // Requires implements procedure.ReadCatalog: the kind of result an
