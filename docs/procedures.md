@@ -311,7 +311,7 @@ and `step.finished`), and, where they apply, `step`, `action`,
 |---|---|
 | `run.started` | The run starts. |
 | `environment.setup.started` | With `--env`: the environment's setup starts. |
-| `environment.setup.finished` | Its setup ended: `status` is `passed`, `error` or `canceled`, `message` the error, and `items` each platform and node with its `kind`, `name`, `action` and `status`. |
+| `environment.setup.finished` | Its setup ended: `status` is `passed`, `error` or `canceled`, `message` the error, and `value` the items: each platform and node with its `kind`, `name`, `action` and `status`. |
 | `step.started` | A step starts; `message` is its title. |
 | `manual.confirmed` | A manual step was confirmed: `value` is the confirmation. |
 | `manual.blocked` | A manual step was blocked: `message` says why. |
