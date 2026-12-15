@@ -71,6 +71,22 @@ func exactlyOne(p engine.Params, names ...string) []engine.Problem {
 	return nil
 }
 
+// jsonTypeParam reads json.type's is: one of jsonTypes, or a YAML null,
+// which is the type null.
+func jsonTypeParam(p engine.Params) (string, error) {
+	switch v := p["is"].(type) {
+	case nil:
+		return "null", nil
+	case string:
+		if !contains(jsonTypes, v) {
+			return "", fmt.Errorf("type %q is not one of %s", v, strings.Join(jsonTypes, ", "))
+		}
+		return v, nil
+	default:
+		return "", fmt.Errorf("type %v must be one of %s", v, strings.Join(jsonTypes, ", "))
+	}
+}
+
 // selectFrom evaluates path against the document from: names. ok is
 // false, with the verdict to return, when there is nothing to evaluate.
 func selectFrom(name string, obs *engine.Observation, p engine.Params) (*jsonpath.Path, []any, engine.Verdict, bool) {
@@ -265,6 +281,7 @@ func jsonCount() engine.Assertion {
 			{Name: "min", Type: engine.ParamInt, Description: "The fewest matches."},
 			{Name: "max", Type: engine.ParamInt, Description: "The most matches."},
 			fromParam},
+		AnyOf: [][]string{{"equals", "min", "max"}},
 		Check: func(p engine.Params) []engine.Problem {
 			if probs := checkFrom(p); probs != nil {
 				return probs
@@ -412,13 +429,16 @@ func jsonType() engine.Assertion {
 	return engine.Assertion{
 		Name:        "json.type",
 		Description: "Path matches at least one value, and every match is of the JSON type is names: string, number, boolean, object, array or null.",
-		Params:      []engine.Param{pathParam, {Name: "is", Type: engine.ParamString, Required: true, Description: "The JSON type: string, number, boolean, object, array or null. (It is not called type, which names the assertion.)"}, fromParam},
+		// is: null, unquoted, is YAML's null: the type null
+		Params: []engine.Param{pathParam, {Name: "is", Type: engine.ParamAny, Required: true, Description: "The JSON type: string, number, boolean, object, array or null. (It is not called type, which names the assertion.)"}, fromParam},
 		Check: func(p engine.Params) []engine.Problem {
 			if probs := checkFrom(p); probs != nil {
 				return probs
 			}
-			if t, ok := p["is"].(string); ok && !contains(jsonTypes, t) {
-				return []engine.Problem{{Param: "is", Message: fmt.Sprintf("type %q is not one of %s", t, strings.Join(jsonTypes, ", "))}}
+			if v, ok := p["is"]; ok {
+				if _, err := jsonTypeParam(engine.Params{"is": v}); err != nil {
+					return []engine.Problem{{Param: "is", Message: err.Error()}}
+				}
 			}
 			return nil
 		},
@@ -427,12 +447,9 @@ func jsonType() engine.Assertion {
 			if !ok {
 				return v
 			}
-			want, err := p.String("is", "")
+			want, err := jsonTypeParam(p)
 			if err != nil {
 				return engine.Verdict{Err: err}
-			}
-			if !contains(jsonTypes, want) {
-				return engine.Verdict{Err: fmt.Errorf("type %q is not one of %s", want, strings.Join(jsonTypes, ", "))}
 			}
 			v.Expected = fmt.Sprintf("every match of %s %s", query, withArticle(want))
 			types := make([]string, 0, len(matches))

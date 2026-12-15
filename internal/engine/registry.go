@@ -140,6 +140,9 @@ type Assertion struct {
 	// OneOf lists groups of parameters of which exactly one must be
 	// given, whether as a literal or a reference; optional.
 	OneOf [][]string
+	// AnyOf lists groups of parameters of which at least one must be
+	// given, whether as a literal or a reference; optional.
+	AnyOf [][]string
 	// Live is set on an assertion that reads the system rather than the
 	// step's observation, such as one that looks at a browser page, so
 	// evaluating it again can give another answer. A decision point with a
@@ -278,7 +281,7 @@ func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
 		return nil, false
 	}
 	return func(p map[string]any) []Problem {
-		return append(checkOneOf(a.OneOf, p), checkParams(a.Params, a.Check, p)...)
+		return append(append(checkOneOf(a.OneOf, p), checkAnyOf(a.AnyOf, p)...), checkParams(a.Params, a.Check, p)...)
 	}, true
 }
 
@@ -312,6 +315,23 @@ func checkOneOf(groups [][]string, params map[string]any) []Problem {
 		}
 		if n != 1 {
 			problems = append(problems, Problem{Message: "give exactly one of " + strings.Join(g, ", ")})
+		}
+	}
+	return problems
+}
+
+// checkAnyOf checks that at least one parameter of each group is given.
+func checkAnyOf(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		given := false
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				given = true
+			}
+		}
+		if !given {
+			problems = append(problems, Problem{Message: "give at least one of " + strings.Join(g, ", ")})
 		}
 	}
 	return problems

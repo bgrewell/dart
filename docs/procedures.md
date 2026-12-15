@@ -1413,10 +1413,10 @@ such as one that cannot connect, is an error.
 | `json.not_contains` | `path`, `value` | No match of `path` equals `value`. |
 | `output.equals` | `path`, `value` | `path` matches exactly one value, and it equals `value`. |
 | `json.equals` | `path`, `value`, `from` | What `path` matches is deeply equal to `value` (below). |
-| `json.count` | `path`, and `equals`, or `min` and/or `max`; `from` | `path` matches that many values. |
+| `json.count` | `path`, and `equals`, or `min` and/or `max` (one at least, which `dart validate` checks); `from` | `path` matches that many values. |
 | `json.matches` | `path`, `pattern` (RE2), `from` | `path` matches at least one value, and every match is a string the pattern matches. The pattern matches anywhere unless anchored with `^` and `$`. |
 | `json.exists` | `path`, `value: true\|false` (default `true`), `from` | `path` matches at least one value, or, with `value: false`, none. A `null` is a match. |
-| `json.type` | `path`, `is`, `from` | `path` matches at least one value, and every match is of the JSON type `is`: `string`, `number`, `boolean`, `object`, `array` or `null`. The parameter is `is`, as `type` names the assertion. |
+| `json.type` | `path`, `is`, `from` | `path` matches at least one value, and every match is of the JSON type `is`: `string`, `number`, `boolean`, `object`, `array` or `null`; `is: null` may be written unquoted. The parameter is `is`, as `type` names the assertion. |
 
 The `cli.*` checks behave exactly as in legacy suites. For example, in
 `cli.regex` a `$` does not match before the newline that ends stdout
