@@ -1,0 +1,12 @@
+version: 1
+kind: procedure
+id: files.multi
+title: Two documents
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+---
+version: 1
+kind: procedure
+id: files.multi-two

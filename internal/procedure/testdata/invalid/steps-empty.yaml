@@ -1,0 +1,5 @@
+version: 1
+kind: procedure
+id: steps.empty
+title: No steps
+steps: []

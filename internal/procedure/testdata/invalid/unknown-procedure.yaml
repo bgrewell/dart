@@ -1,0 +1,6 @@
+version: 1
+kind: suite
+id: suites.alone
+cases:
+  - id: one
+    procedure: authentication.login

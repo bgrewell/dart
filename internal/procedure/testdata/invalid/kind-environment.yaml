@@ -1,0 +1,3 @@
+version: 1
+kind: environment
+id: env.local

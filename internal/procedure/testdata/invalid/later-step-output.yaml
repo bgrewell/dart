@@ -1,0 +1,15 @@
+version: 1
+kind: procedure
+id: refs.later
+title: A later step's output
+steps:
+  - id: first
+    title: First
+    action:
+      type: cli.exec
+      command: "echo {{steps.second.outputs.id}}"
+  - id: second
+    title: Second
+    action: { type: cli.exec, command: "echo '{\"id\": 1}'" }
+    outputs:
+      id: $.id

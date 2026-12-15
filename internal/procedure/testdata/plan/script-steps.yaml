@@ -1,0 +1,36 @@
+# The script steps of the evolution plan, section 8.7, verbatim below the
+# steps: key, wrapped in the smallest procedure around them.
+version: 1
+kind: procedure
+
+id: plan.script-steps
+title: Settle the cluster and place a gNB
+
+steps:
+  - id: wait-for-cluster
+    title: Wait for the cluster to settle
+    description: Wait until every node reports Ready and no pods are pending.
+    script:
+      run: ./scripts/wait-ready.sh
+      target: control-plane
+      timeout: 15m
+      idempotent: true
+      mutates: false
+      destructive: false
+      inputs:
+        expected_nodes: "{{env.node_count}}"
+    outputs:
+      ready_at: $.ready_at
+    assert:
+      - type: output.equals
+        path: $.pending_pods
+        value: 0
+
+  - id: place-gnb
+    title: Place a gNB on the topology map
+    script:
+      playwright: ./scripts/topology.ts#placeGnb
+      session: browser
+      idempotent: false
+      mutates: true
+      destructive: false

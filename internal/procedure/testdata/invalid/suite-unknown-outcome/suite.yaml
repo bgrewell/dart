@@ -1,0 +1,9 @@
+version: 1
+kind: suite
+id: auth.regression
+cases:
+  - id: disabled
+    procedure: auth.login
+    inputs: { username: u, password: p }
+    expect:
+      outcome: account-disabled

@@ -1,0 +1,19 @@
+version: 1
+kind: procedure
+id: outcomes.identical
+title: Two outcomes that match together
+outcomes:
+  done: { default: true }
+  full:
+    assert:
+      - type: browser.visible
+        target: { text: "Limit reached", exact: true }
+  quota:
+    assert:
+      - { target: { exact: true, text: 'Limit reached' }, type: browser.visible }
+steps:
+  - id: create
+    title: Create
+    action: { type: browser.click, target: { role: button, name: Create } }
+    decide: [full, quota]
+    assert: [{ type: browser.url, matches: /done }]

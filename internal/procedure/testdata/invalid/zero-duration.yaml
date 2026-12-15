@@ -1,0 +1,13 @@
+version: 1
+kind: procedure
+id: durations.zero
+title: A zero duration
+steps:
+  - id: wait
+    title: Wait
+    script:
+      run: ./wait.sh
+      timeout: 0s
+      idempotent: true
+      mutates: false
+      destructive: false

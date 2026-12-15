@@ -1,0 +1,67 @@
+version: 1
+kind: procedure
+
+id: deployments.create-authenticated
+title: Sign in and create a deployment
+
+inputs:
+  username: { type: string }
+  password: { type: secret }
+  name: { type: string, example: Campus Network }
+
+outcomes:
+  success:
+    default: true
+  invalid-credentials:
+    assert:
+      - type: browser.visible
+        target: { text: "Invalid username or password" }
+  quota-exceeded:
+    assert:
+      - type: browser.visible
+        target: { text: "Deployment limit reached" }
+    then:
+      - id: no-partial-deployment
+        title: Confirm no partial deployment was left behind
+        action:
+          type: http.request
+          method: GET
+          url: "{{env.api_url}}/deployments"
+        assert:
+          - type: json.not_contains
+            path: "$[*].name"
+            value: "{{input.name}}"
+
+steps:
+  - id: login
+    title: Sign in
+    action:
+      type: browser.click
+      target: { role: button, name: Sign in }
+    decide: [invalid-credentials]
+    assert:
+      - type: browser.url
+        matches: "/dashboard"
+
+  - id: create
+    title: Create the deployment
+    action:
+      type: browser.click
+      target: { role: button, name: Create }
+    decide: [quota-exceeded]
+    assert:
+      - type: browser.visible
+        target: { text: "{{input.name}}" }
+
+  - id: verify-backend
+    title: Verify the deployment was persisted
+    documentation:
+      include: false
+    action:
+      type: http.request
+      method: GET
+      url: "{{env.api_url}}/deployments"
+    assert:
+      - type: json.contains
+        path: "$[*].name"
+        value: "{{input.name}}"

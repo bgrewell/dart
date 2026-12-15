@@ -1,0 +1,13 @@
+version: 1
+kind: procedure
+id: outcomes.no-assert
+title: An action decides an outcome without assertions
+outcomes:
+  done: { default: true }
+  broken: {}
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
+    decide: [broken]
+    assert: [{ type: http.status, value: 200 }]

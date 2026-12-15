@@ -1,0 +1,18 @@
+version: 1
+kind: procedure
+id: auth.login
+title: Sign in
+inputs:
+  username: { type: string }
+  password: { type: secret }
+  attempts: { type: integer, default: 1 }
+outcomes:
+  success: { default: true }
+  invalid-credentials:
+    assert: [{ type: browser.visible, target: { text: Invalid } }]
+steps:
+  - id: submit
+    title: Sign in
+    action: { type: browser.click, target: { role: button, name: Sign in } }
+    decide: [invalid-credentials]
+    assert: [{ type: browser.url, matches: /dashboard }]

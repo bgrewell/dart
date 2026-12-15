@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: keys.nested-extension
+title: An x- key below the top level
+x-request: &request { type: http.request, url: "http://x" }
+steps:
+  - id: go
+    title: Go
+    x-note: not here
+    action: *request

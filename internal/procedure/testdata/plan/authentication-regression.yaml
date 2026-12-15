@@ -1,0 +1,29 @@
+version: 1
+kind: suite
+
+id: authentication.regression
+
+cases:
+  - id: valid-credentials
+    procedure: authentication.login
+    inputs:
+      username: test-admin
+      password: "{{secret.admin_password}}"
+    expect:
+      outcome: success
+
+  - id: invalid-password
+    procedure: authentication.login
+    inputs:
+      username: test-admin
+      password: incorrect-password
+    expect:
+      outcome: invalid-credentials
+
+  - id: disabled-account
+    procedure: authentication.login
+    inputs:
+      username: disabled-user
+      password: "{{secret.disabled_password}}"
+    expect:
+      outcome: account-disabled

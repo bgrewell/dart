@@ -1,0 +1,9 @@
+version: 1
+kind: suite
+id: auth.regression
+cases:
+  - id: valid
+    procedure: auth.login
+    inputs:
+      username: test-admin
+      attempts: "{{os.ATTEMPTS}}"

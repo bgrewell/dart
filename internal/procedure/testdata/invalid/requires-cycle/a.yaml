@@ -1,0 +1,9 @@
+version: 1
+kind: procedure
+id: cycle.a
+title: A
+requires: [cycle.b]
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }

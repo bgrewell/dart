@@ -1,0 +1,8 @@
+version: 1
+kind: procedure
+id: steps.assert-only
+title: A step that only asserts
+steps:
+  - id: check
+    title: Check
+    assert: [{ type: http.status, value: 200 }]

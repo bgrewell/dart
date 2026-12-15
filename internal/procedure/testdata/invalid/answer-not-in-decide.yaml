@@ -1,0 +1,17 @@
+version: 1
+kind: procedure
+id: manual.answer
+title: An answer mapped outside decide
+outcomes:
+  installed: { default: true }
+  install-failed: {}
+  no-power: {}
+steps:
+  - id: boot
+    title: Boot
+    manual:
+      instructions: Boot the server.
+      answers:
+        "no": install-failed
+        off: no-power
+    decide: [install-failed]

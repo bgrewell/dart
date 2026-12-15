@@ -1,0 +1,49 @@
+# Not from the plan: the procedure the suite in section 8.3 runs, so that
+# the example validates as a set. Its outcomes are the ones the suite's
+# cases expect.
+version: 1
+kind: procedure
+
+id: authentication.login
+title: Sign in
+
+inputs:
+  username: { type: string, example: test-admin }
+  password: { type: secret }
+
+outcomes:
+  success:
+    default: true
+  invalid-credentials:
+    assert:
+      - type: browser.visible
+        target: { text: "Invalid username or password" }
+  account-disabled:
+    assert:
+      - type: browser.visible
+        target: { text: "This account is disabled" }
+
+steps:
+  - id: enter-username
+    title: Enter the username
+    action:
+      type: browser.fill
+      target: { label: Username }
+      value: "{{input.username}}"
+
+  - id: enter-password
+    title: Enter the password
+    action:
+      type: browser.fill
+      target: { label: Password }
+      value: "{{input.password}}"
+
+  - id: submit
+    title: Sign in
+    action:
+      type: browser.click
+      target: { role: button, name: Sign in }
+    decide: [invalid-credentials, account-disabled]
+    assert:
+      - type: browser.url
+        matches: "/dashboard"

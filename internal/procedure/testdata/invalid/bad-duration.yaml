@@ -1,0 +1,10 @@
+version: 1
+kind: procedure
+id: durations.bad
+title: A bad duration
+defaults:
+  decide_timeout: 15
+steps:
+  - id: go
+    title: Go
+    action: { type: http.request, url: "http://x" }
