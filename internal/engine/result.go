@@ -28,6 +28,9 @@ const (
 	// StepUnclassified: a decision point where nothing passed before its
 	// timeout.
 	StepUnclassified StepStatus = "unclassified"
+	// StepBlocked: a manual step nobody confirmed, because the run is
+	// not interactive or no answer came in time. The run is incomplete.
+	StepBlocked StepStatus = "blocked"
 )
 
 // RunResult is the result of running a procedure. Every string in it has
@@ -149,7 +152,41 @@ type StepResult struct {
 	// Attempts are a script step's tries, in order; only script steps
 	// have them.
 	Attempts []Attempt `json:"attempts,omitempty"`
+	// Confirmation is how a manual step was confirmed.
+	Confirmation *Confirmation `json:"confirmation,omitempty"`
+	// Mutates and Destructive are a manual step's flags, as declared;
+	// nil when not given.
+	Mutates     *bool `json:"mutates,omitempty"`
+	Destructive *bool `json:"destructive,omitempty"`
 }
+
+// Confirmation is how a manual step was confirmed: the step's document.
+type Confirmation struct {
+	Answer string `json:"answer"`
+	// ConfirmedBy is person, or agent for an answers file.
+	ConfirmedBy string `json:"confirmed_by"`
+	Operator    string `json:"operator"`
+	// At is when, in RFC 3339.
+	At       string           `json:"at"`
+	Evidence []EvidenceRecord `json:"evidence"`
+}
+
+// EvidenceRecord is a file attached to a manual step's confirmation.
+type EvidenceRecord struct {
+	Type string `json:"type"`
+	// Path is the file's place in the run record, or on this host when
+	// the run keeps no record.
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// BlockedError is a step that could not run without a person: it is
+// blocked, and the run incomplete.
+type BlockedError struct {
+	Reason string
+}
+
+func (e *BlockedError) Error() string { return e.Reason }
 
 // ActionResult is the result of a step's action.
 type ActionResult struct {

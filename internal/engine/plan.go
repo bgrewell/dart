@@ -138,7 +138,12 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 	ps := &PlanStep{Step: s, implicit: true}
 	switch {
 	case s.Manual != nil:
-		c.errorf(s.Manual.Pos, "step %q: manual steps arrive in Phase 1 PR 7", s.ID)
+		ps.Call = ManualCall(s)
+		a, ok := c.reg.LookupAction(ManualAction)
+		if !ok {
+			c.errorf(s.Manual.Pos, "manual steps are not available in this build")
+		}
+		ps.Action = a
 	case s.Script != nil && s.Script.Playwright != "":
 		c.errorf(s.Script.Pos, "step %q: script.playwright arrives in Phase 2, with the browser actions", s.ID)
 	case s.Script != nil:
@@ -175,6 +180,38 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 		ps.Outputs = append(ps.Outputs, PlanOutput{Name: out.Name, Path: path})
 	}
 	return ps
+}
+
+// ManualAction is the internal action that asks for a manual step's
+// confirmation.
+const ManualAction = "manual.confirm"
+
+// ManualCall is the manual.confirm call a manual step runs. Its text can
+// hold references, resolved like any parameter.
+func ManualCall(s *procedure.Step) *procedure.Call {
+	m := s.Manual
+	params := map[string]any{"title": s.Title, "instructions": m.Instructions}
+	if m.Confirm != "" {
+		params["confirm"] = m.Confirm
+	}
+	if m.Timeout > 0 {
+		params["timeout"] = m.Timeout.String()
+	}
+	if len(m.Evidence) > 0 {
+		var ev []any
+		for _, e := range m.Evidence {
+			ev = append(ev, map[string]any{"type": e.Type, "required": e.Required})
+		}
+		params["evidence"] = ev
+	}
+	if len(m.Answers) > 0 {
+		var answers []any
+		for _, a := range m.Answers {
+			answers = append(answers, map[string]any{"answer": a.Answer, "outcome": a.Outcome.Value})
+		}
+		params["answers"] = answers
+	}
+	return &procedure.Call{Type: ManualAction, Params: params, Pos: m.Pos, TypePos: m.Pos}
 }
 
 // ScriptAction is the internal action that runs script steps.

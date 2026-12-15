@@ -18,6 +18,7 @@ import (
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/exitcode"
+	"github.com/bgrewell/dart/internal/manual"
 	"github.com/bgrewell/dart/internal/procedure"
 	"github.com/bgrewell/dart/internal/runrecord"
 	"github.com/bgrewell/dart/pkg/ifaces"
@@ -43,13 +44,20 @@ Flags:
   --format text|json       output format (default text)
   --color auto|always|never
   -v, --verbose            show a failed command's full stdout and stderr
+  --non-interactive        never ask a person: manual steps are blocked
+                           (as when stdin or stdout is not a terminal)
+  --operator name          who confirms manual steps (default: the OS user)
+  --answers file           confirm manual steps from a YAML file, as an
+                           agent; needs --allow-agent-confirmation
+  --allow-agent-confirmation
+                           let --answers confirm manual steps
 
 Every input, env, secret and os reference is resolved before the first
 step runs; if any cannot be, nothing runs.
 
 Exit codes: 0 passed with the expected outcome, 1 failed or ended with
 another outcome, 2 invalid definition, usage, or a value that cannot be
-resolved, 3 unclassified, 5 an action or infrastructure error, two
+resolved, 3 unclassified, 4 incomplete (a manual step was blocked), 5 an action or infrastructure error, two
 outcomes at once, or the run was interrupted. Suites run with dart test.
 `
 
@@ -58,6 +66,12 @@ type runEnv struct {
 	lookupEnv func(string) (string, bool)
 	nodes     map[string]ifaces.Node
 	isTTY     bool
+	// stdin is where a person answers manual steps; stdinTTY says it is a
+	// terminal. A run asks only when stdin and stdout are terminals.
+	stdin    io.Reader
+	stdinTTY bool
+	// user is the operator when --operator names nobody.
+	user func() string
 	// stepHook, when set, sees each step's result as it ends; for tests.
 	stepHook func(*engine.StepResult)
 }
@@ -70,6 +84,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		lookupEnv: os.LookupEnv,
 		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
 		isTTY:     isTerminal(stdout),
+		stdin:     os.Stdin,
+		stdinTTY:  isTerminal(os.Stdin),
+		user:      manual.CurrentUser,
 	})
 }
 
@@ -103,6 +120,11 @@ type runFlags struct {
 	color         string
 	verbose       bool
 	target        string
+	// The manual step flags
+	nonInteractive bool
+	operator       string
+	answers        string
+	allowAgent     bool
 }
 
 func parseRunFlags(args []string) (*runFlags, error) {
@@ -119,6 +141,10 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.StringVar(&f.color, "color", "auto", "")
 	fs.BoolVar(&f.verbose, "v", false, "")
 	fs.BoolVar(&f.verbose, "verbose", false, "")
+	fs.BoolVar(&f.nonInteractive, "non-interactive", false, "")
+	fs.StringVar(&f.operator, "operator", "", "")
+	fs.StringVar(&f.answers, "answers", "", "")
+	fs.BoolVar(&f.allowAgent, "allow-agent-confirmation", false, "")
 	var positional []string
 	for {
 		if err := fs.Parse(args); err != nil {
@@ -161,7 +187,15 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return exitcode.Usage
 	}
 
-	reg, err := newRegistry(actions.Options{Nodes: env.nodes})
+	if f.answers != "" && !f.allowAgent {
+		return usageErr("an agent cannot confirm manual steps unless --allow-agent-confirmation is set")
+	}
+	redactor := &engine.Redactor{}
+	confirmer, answers, err := newConfirmer(f, env, stdout, stderr, redactor)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	reg, err := newRegistry(actions.Options{Nodes: env.nodes, Confirmer: confirmer})
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -182,12 +216,17 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err != nil {
 		return usageErr("%v", err)
 	}
+	if answers != nil {
+		if errs := answers.Check(doc.Procedure); len(errs) > 0 {
+			return usageErr("%v", errors.Join(errs...))
+		}
+	}
 
 	secrets, secretsErr := loadSecrets(f.secrets, env.lookupEnv)
 	prep := prepareRun(runRequest{
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
-		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: &engine.Redactor{}, warn: stderr,
+		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr,
 	})
 	switch {
 	case prep.dirErr != nil:
@@ -632,4 +671,33 @@ func addDefinitions(rec *runrecord.Recorder, docs []*procedure.Document) []error
 		}
 	}
 	return errs
+}
+
+// newConfirmer is who confirms the run's manual steps: an answers file,
+// when one is given, then a person at the terminal, when the run is
+// interactive. A run with neither has no confirmer, and its manual steps
+// are blocked. Prompts go to stdout, or to stderr when stdout carries
+// JSON.
+func newConfirmer(f *runFlags, env runEnv, stdout, stderr io.Writer, red *engine.Redactor) (manual.Confirmer, *manual.Answers, error) {
+	operator := f.operator
+	if operator == "" && env.user != nil {
+		operator = env.user()
+	}
+	var person manual.Confirmer
+	if !f.nonInteractive && env.isTTY && env.stdinTTY && env.stdin != nil {
+		prompts := stdout
+		if f.format == "json" {
+			prompts = stderr
+		}
+		person = manual.NewTerminal(env.stdin, prompts, operator, manual.WithRedaction(red.String))
+	}
+	if f.answers == "" {
+		return person, nil, nil
+	}
+	answers, err := manual.LoadAnswers(f.answers)
+	if err != nil {
+		return nil, nil, err
+	}
+	answers.Operator, answers.Fallback = operator, person
+	return answers, answers, nil
 }

@@ -43,7 +43,7 @@ type junitMessage struct {
 // procedure's id as classname. A failed step's failure lists its failed
 // assertions with what was expected and found; an errored or
 // unclassified step's error carries the step's error; a skipped step is
-// skipped. The default outcome's final check, when it has assertions, is
+// skipped, and so is a blocked manual step, with why. The default outcome's final check, when it has assertions, is
 // one more testcase, "<outcome>: final check". It reads only the result,
 // so it renders a results.json read back as well.
 func RenderJUnit(res *engine.RunResult) ([]byte, error) {
@@ -83,6 +83,10 @@ func RenderJUnit(res *engine.RunResult) ([]byte, error) {
 			tc.Error = &junitMessage{Message: "unclassified", Body: report.SanitizeXML(s.Error)}
 		case engine.StepSkipped:
 			tc.Skipped = &junitMessage{Message: "an earlier step did not pass"}
+		case engine.StepBlocked:
+			// Not run, rather than broken: the run's exit code, 4, still
+			// fails the job
+			tc.Skipped = &junitMessage{Message: "blocked: needs a person", Body: report.SanitizeXML(s.Error)}
 		}
 		add(tc)
 	}

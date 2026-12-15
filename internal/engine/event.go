@@ -8,6 +8,8 @@ const (
 	EventRunStarted         EventType = "run.started"
 	EventStepStarted        EventType = "step.started"
 	EventScriptAttempt      EventType = "script.attempt"
+	EventManualConfirmed    EventType = "manual.confirmed"
+	EventManualBlocked      EventType = "manual.blocked"
 	EventActionCompleted    EventType = "action.completed"
 	EventAssertionCompleted EventType = "assertion.completed"
 	EventOutputExtracted    EventType = "output.extracted"

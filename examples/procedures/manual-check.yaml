@@ -1,0 +1,68 @@
+# A manual step: a person checks the rack and confirms, with a photo.
+#
+# Interactively, at a terminal, DART shows the instructions and asks:
+#
+#   dart run examples/procedures/manual-check.yaml
+#
+# In CI there is no one to ask, so the step is blocked and the run is
+# incomplete (exit 4). An agent or automation can answer from a file,
+# when allowed:
+#
+#   dart run examples/procedures/manual-check.yaml \
+#     --answers answers.yaml --allow-agent-confirmation
+#
+# with answers.yaml:
+#
+#   inspect-rack:
+#     answer: yes
+#     evidence: [rack.jpg]
+#     operator: lab-bot
+version: 1
+kind: procedure
+
+id: examples.manual-check
+title: Inspect the rack before the upgrade
+
+outcomes:
+  ready:
+    default: true
+  cabling-fault:
+    then:
+      - id: open-ticket
+        title: Note that the cabling needs a technician
+        action:
+          type: cli.exec
+          command: echo "cabling fault reported; the upgrade waits for a technician"
+
+steps:
+  - id: inspect-rack
+    title: Inspect the rack
+    manual:
+      instructions: >
+        Check that every server in the rack shows a green status light and
+        that no network cable is loose. Take a photo of the front of the
+        rack.
+      confirm: Is every light green, and every cable seated?
+      evidence:
+        - { type: photo, required: true }
+      timeout: 30m
+      answers:
+        "no": cabling-fault
+      mutates: false
+      destructive: false
+    decide: [cabling-fault]
+    outputs:
+      operator: $.operator
+    assert:
+      - type: output.equals
+        path: $.answer
+        value: "yes"
+
+  - id: record
+    title: Record the inspection
+    action:
+      type: cli.exec
+      command: echo "inspected by {{steps.inspect-rack.outputs.operator}}"
+    assert:
+      - type: cli.contains
+        value: inspected by

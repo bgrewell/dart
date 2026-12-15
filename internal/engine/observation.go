@@ -11,9 +11,11 @@ type Observation struct {
 	CLI    *CLIRecord    `json:"cli,omitempty"`
 	HTTP   *HTTPRecord   `json:"http,omitempty"`
 	Script *ScriptRecord `json:"script,omitempty"`
-	// Claim is the outcome a script reported, if any: a claim the
-	// outcome's assertions must back up.
+	// Claim is the outcome a script reported, or a manual step's answer
+	// maps to, if any: a claim the outcome's assertions must back up.
 	Claim string `json:"claimed_outcome,omitempty"`
+	// Confirmation is a manual step's; its document is the same.
+	Confirmation *Confirmation `json:"-"`
 	// Document is the decoded JSON document, valid when HasDocument is
 	// set; null is a valid document.
 	Document    any  `json:"document,omitempty"`
@@ -90,6 +92,15 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 		return nil
 	}
 	out := &Observation{Kind: o.Kind, HasDocument: o.HasDocument, Document: r.Value(o.Document), CaptureMissed: r.String(o.CaptureMissed), Claim: r.String(o.Claim)}
+	if o.Confirmation != nil {
+		c := *o.Confirmation
+		c.Operator = r.String(c.Operator)
+		c.Evidence = append([]EvidenceRecord{}, o.Confirmation.Evidence...)
+		for i := range c.Evidence {
+			c.Evidence[i].Path = r.String(c.Evidence[i].Path)
+		}
+		out.Confirmation = &c
+	}
 	if o.Script != nil {
 		sc := *o.Script
 		sc.Attempts = make([]Attempt, len(o.Script.Attempts))

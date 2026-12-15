@@ -107,13 +107,9 @@ func TestCompileRefuses(t *testing.T) {
   - id: s
     title: S
     script: { playwright: x.spec.ts, idempotent: true, mutates: false, destructive: false }
-  - id: m
-    title: M
-    manual: { instructions: do it }
 `,
 			want: []string{
 				`p.yaml:8:13: error: step "s": script.playwright arrives in Phase 2, with the browser actions`,
-				`p.yaml:11:13: error: step "m": manual steps arrive in Phase 1 PR 7`,
 			},
 		},
 		{
@@ -494,4 +490,30 @@ func TestExecutorResolvesCapturePatterns(t *testing.T) {
 	res = NewExecutor(r, red, WithFiles(func(string) FileSink { return sink{} })).Run(context.Background(), plan)
 	assert.Equal(t, StepError, res.Steps[0].Status)
 	assert.Contains(t, res.Steps[0].Error, "resolving capture.files: os.MISSING is not set")
+}
+
+// The run's status is the worst of its steps': canceled > error >
+// incomplete > unclassified > failed > passed.
+func TestRunStatusRanking(t *testing.T) {
+	tests := []struct {
+		steps []StepStatus
+		want  RunStatus
+	}{
+		{[]StepStatus{StepPassed, StepSkipped}, RunPassed},
+		{[]StepStatus{StepFailed, StepPassed}, RunFailed},
+		{[]StepStatus{StepFailed, StepUnclassified}, RunUnclassified},
+		{[]StepStatus{StepUnclassified, StepBlocked, StepFailed}, RunIncomplete},
+		{[]StepStatus{StepBlocked, StepError}, RunError},
+		{[]StepStatus{StepBlocked}, RunIncomplete},
+	}
+	for _, tt := range tests {
+		res := &RunResult{}
+		for _, s := range tt.steps {
+			res.Steps = append(res.Steps, &StepResult{Status: s})
+		}
+		assert.Equal(t, tt.want, runStatus(context.Background(), res), "%v", tt.steps)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, RunCanceled, runStatus(ctx, &RunResult{Steps: []*StepResult{{Status: StepError}}}))
 }

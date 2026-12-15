@@ -67,6 +67,9 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 			if s.Script != nil && s.Script.Run != "" {
 				c = ScriptCall(s, "")
 			}
+			if s.Manual != nil {
+				c = ManualCall(s)
+			}
 			if c != nil {
 				resolved, pending := Params{}, map[string]bool{}
 				for _, k := range sortedKeys(c.Params) {

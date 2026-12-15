@@ -28,14 +28,19 @@ func (e *Executor) decide(ctx context.Context, ps *PlanStep, sr *StepResult, obs
 	for i, o := range ps.Decide {
 		names[i] = o.Outcome.Name
 	}
-	claim := ""
+	claim, unbacked := "", ""
 	if obs != nil {
 		claim = obs.Claim
 	}
 	d.Claimed = claim
 	msg := fmt.Sprintf("deciding between continuing and %s", strings.Join(quoteAll(names), ", "))
-	if claim != "" {
+	switch {
+	case claim != "" && obs.Confirmation != nil:
+		msg = fmt.Sprintf("the answer %q maps to outcome %q: checking its assertions", obs.Confirmation.Answer, claim)
+		unbacked = fmt.Sprintf("the operator answered %s, which maps to %s, but %s's assertions did not pass", obs.Confirmation.Answer, claim, claim)
+	case claim != "":
 		msg = fmt.Sprintf("the script claimed outcome %q: checking its assertions", claim)
+		unbacked = fmt.Sprintf("script claimed %s but %s's assertions did not pass", claim, claim)
 	}
 	e.emit(Event{Type: EventDecisionStarted, Step: ps.Step.ID, Message: msg})
 	start := e.now()
@@ -64,19 +69,19 @@ func (e *Executor) decide(ctx context.Context, ps *PlanStep, sr *StepResult, obs
 				e.emitAssertion(ps.Step.ID, r)
 			}
 		}
-		e.settle(ctx, ps, sr, round, passed, claim)
+		e.settle(ctx, ps, sr, round, passed, claim, unbacked)
 		return
 	}
 }
 
 // settle records how a decision ended.
-func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, round DecisionRound, passed []string, claim string) {
+func (e *Executor) settle(ctx context.Context, ps *PlanStep, sr *StepResult, round DecisionRound, passed []string, claim, unbacked string) {
 	d := sr.Decision
 	switch {
 	case claim != "" && len(passed) == 0 && ctx.Err() == nil && roundErr(round) == "":
 		d.Result = DecisionUnclassified
 		sr.Status = StepUnclassified
-		sr.Error = fmt.Sprintf("script claimed %s but %s's assertions did not pass; %s", claim, claim, roundSummary(round))
+		sr.Error = fmt.Sprintf("%s; %s", unbacked, roundSummary(round))
 		e.emit(Event{Type: EventUnclassified, Step: ps.Step.ID, Message: sr.Error})
 	case len(passed) == 1 && passed[0] == SetHappyPath:
 		d.Result = DecisionContinue

@@ -243,6 +243,8 @@ func (r *Registry) Observes(s *procedure.Step) (kind, runs string) {
 		name, runs = s.Action.Type, s.Action.Type
 	case s.Script != nil && s.Script.Run != "":
 		name, runs = ScriptAction, "a script"
+	case s.Manual != nil:
+		name, runs = ManualAction, "a manual step"
 	}
 	a, ok := r.actions[name]
 	if !ok || (s.Action != nil && a.Internal) {
