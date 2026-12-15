@@ -26,6 +26,11 @@ dart validate login.yaml suite.yaml   # files
 dart validate --format json ./procedures
 ```
 
+- **Types:** action and assertion types are checked against this build:
+  an unknown type is a warning, and a known type's parameters are
+  checked. An assertion that cannot read the result it would judge, such
+  as `cli.exit_code` on an `http.request` or script step, is an error,
+  reported exactly as `dart run` reports it.
 - **Directories:** in a directory, `dart validate` reads every `*.yaml` and
   `*.yml` file that declares `kind: procedure` or `kind: suite`, or that has
   `version: 1`, so a misspelt or missing kind is reported rather than
@@ -278,7 +283,7 @@ and `step.finished`), and, where they apply, `step`, `action`,
 |---|---|
 | `run.started` | The run starts. |
 | `step.started` | A step starts; `message` is its title. |
-| `script.attempt` | One try of a script step's script, sent when the action ends: `attempt` counts from 1; `status` is `retry` for a try that was retried, else the action's `passed` or `error`. |
+| `script.attempt` | One try of a script step's script, sent as soon as the try ends: `attempt` counts from 1; `status` is `retry` for a try that will be retried, else the action's `passed` or `error`. |
 | `action.completed` | The step's action ended: `status` is `passed` or `error`. |
 | `assertion.completed` | An assertion was judged; `index` is its place in `assert:`, `-1` for an implicit check. |
 | `output.extracted` | An output was read: `output` is its name, and `value` its value when short. |
@@ -804,7 +809,8 @@ Anything else is a step error (exit `5`) quoting the output: nothing
 printed, text that is not JSON, a JSON value that is not an object, or
 more after the object. A non-zero exit is a step error too, quoting
 stderr. The `cli.*` assertions read a command's result, so they are a
-definition error on a script step.
+definition error on a script step, which `dart validate` reports as
+`dart run` does.
 
 Its **stderr** is for progress and diagnostics. It is stored, redacted,
 in `logs/<step id>.stderr.log` and listed among the step's artifacts.
@@ -841,9 +847,19 @@ See `examples/procedures/script-claim.yaml`.
 object is tried again, up to `retries` times, after `retry_delay`. An
 assertion that fails, or an outcome claim, is never retried: the script
 ran and said what it found. Every try is recorded, in the step's
-`attempts` in `results.json` (`attempt`, `exit_code`, which is `null`
-for a try that timed out, `duration_ms` and `error`) and as a
-`script.attempt` event. The stderr log separates the tries' output.
+`attempts` in `results.json`, and as a `script.attempt` event written
+as the try ends. Each entry has every field:
+
+```json
+"attempts": [
+  {"attempt": 1, "exit_code": 1, "duration_ms": 21, "error": "command failed with exit code 1: unknown status: broken"},
+  {"attempt": 2, "exit_code": null, "duration_ms": 1003, "error": "timed out after 1s; the process group was killed"},
+  {"attempt": 3, "exit_code": 0, "duration_ms": 19, "error": null}
+]
+```
+
+`exit_code` is `null` for a try that did not exit, such as one that
+timed out, and `error` is `null` for a try that succeeded. The stderr log separates the tries' output.
 Retrying runs the script again, so only an idempotent script may be
 retried: `retries` without `idempotent: true` is a validation error.
 

@@ -55,6 +55,22 @@ func (is Issues) Count(s Severity) int {
 	return n
 }
 
+// Merge returns is with the issues of more it does not already hold,
+// such as the engine's, which repeats some of validation's.
+func (is Issues) Merge(more Issues) Issues {
+	seen := map[string]bool{}
+	for _, i := range is {
+		seen[i.String()] = true
+	}
+	for _, i := range more {
+		if !seen[i.String()] {
+			seen[i.String()] = true
+			is = append(is, i)
+		}
+	}
+	return is
+}
+
 // Sort orders the issues by file, line and column, keeping the order in
 // which issues at one position were found.
 func (is Issues) Sort() {

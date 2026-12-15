@@ -291,7 +291,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 		e.emitAction(ps, ar)
 		return sr, nil
 	}
-	step := StepContext{RunID: e.runID, StepID: ps.Step.ID}
+	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps)}
 	if ps.Step.Capture != nil {
 		patterns, err := e.capturePatterns(ps.Step.Capture.Files)
 		if err != nil {
@@ -311,7 +311,9 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	obs, err := ps.Action.Run(ctx, step, params)
 	ar.DurationMS = e.now().Sub(actionStart).Milliseconds()
 	ar.Observation = obs.redacted(e.redactor)
-	e.emitAttempts(ps, sr, ar.Observation)
+	if o := ar.Observation; o != nil && o.Script != nil {
+		sr.Attempts = o.Script.Attempts
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("canceled: %w", err)
@@ -472,25 +474,19 @@ const CaptureCheck = "capture.files"
 
 func anyMap(m map[string]any) any { return m }
 
-// emitAttempts records a script's tries on its step, and emits an event
-// for each, after the action ends. A try that was retried has status
-// retry; the last has the action's.
-func (e *Executor) emitAttempts(ps *PlanStep, sr *StepResult, obs *Observation) {
-	if obs == nil || obs.Script == nil {
-		return
-	}
-	sr.Attempts = obs.Script.Attempts
-	for i, a := range obs.Script.Attempts {
+// attemptEvent emits a script's try as it ends. A try that will be
+// retried has status retry; the last has the action's.
+func (e *Executor) attemptEvent(ps *PlanStep) func(Attempt, bool) {
+	return func(a Attempt, retry bool) {
 		d := a.DurationMS
 		status := string(StepPassed)
 		switch {
-		case i < len(obs.Script.Attempts)-1:
+		case retry:
 			status = "retry"
 		case a.Error != "":
 			status = string(StepError)
 		}
-		msg := a.Error
-		e.emit(Event{Type: EventScriptAttempt, Step: ps.Step.ID, Action: ps.Call.Type, Attempt: a.Attempt, Status: status, DurationMS: &d, Message: msg})
+		e.emit(Event{Type: EventScriptAttempt, Step: ps.Step.ID, Action: ps.Call.Type, Attempt: a.Attempt, Status: status, DurationMS: &d, Message: e.redactor.String(a.Error)})
 	}
 }
 

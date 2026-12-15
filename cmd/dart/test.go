@@ -214,7 +214,7 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 			issues = append(issues, i)
 		}
 	}
-	issues = append(issues, compileIssues...)
+	issues = issues.Merge(compileIssues)
 	issues.Sort()
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)

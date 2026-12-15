@@ -1,5 +1,7 @@
 package engine
 
+import "encoding/json"
+
 // Observation is what an action saw: a structured record for its kind,
 // and the JSON document the action produced, if any, which assertions and
 // step outputs query with JSONPath.
@@ -54,6 +56,22 @@ type Attempt struct {
 	ExitCode   *int   `json:"exit_code"`
 	DurationMS int64  `json:"duration_ms"`
 	Error      string `json:"error,omitempty"`
+}
+
+// MarshalJSON writes every field: error is null on a try that
+// succeeded, and exit_code on one that did not exit.
+func (a Attempt) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		Attempt    int     `json:"attempt"`
+		ExitCode   *int    `json:"exit_code"`
+		DurationMS int64   `json:"duration_ms"`
+		Error      *string `json:"error"`
+	}
+	w := wire{Attempt: a.Attempt, ExitCode: a.ExitCode, DurationMS: a.DurationMS}
+	if a.Error != "" {
+		w.Error = &a.Error
+	}
+	return json.Marshal(w)
 }
 
 // HTTPRecord is an HTTP exchange.

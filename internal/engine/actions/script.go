@@ -173,14 +173,17 @@ func (s *scriptStep) run(ctx context.Context, k killer, sleep func(context.Conte
 			rec.ExitCode = *a.ExitCode
 		}
 		lastErr = err
+		// Only a script that failed, timed out or printed no object is
+		// tried again: not one DART could not start
+		retry := err != nil && (a.ExitCode != nil || errors.Is(err, errTimeout)) && attempt <= s.retries && ctx.Err() == nil
+		if step.Attempt != nil {
+			step.Attempt(a, retry)
+		}
 		if err == nil {
 			s.document(obs, doc)
 			break
 		}
-		// Only a script that failed, timed out or printed no object is
-		// tried again: not one DART could not start
-		retryable := a.ExitCode != nil || errors.Is(err, errTimeout)
-		if !retryable || attempt > s.retries || ctx.Err() != nil {
+		if !retry {
 			break
 		}
 		if sleep(ctx, s.delay) != nil {

@@ -99,20 +99,13 @@ func Compile(doc *procedure.Document, reg *Registry) (*Plan, procedure.Issues) {
 					continue // dart validate reports it
 				}
 				ps.Decide = append(ps.Decide, po)
-				for i, a := range po.Asserts {
-					c.reads(a, po.Outcome.Assert[i], ps, fmt.Sprintf("outcome %q, decided by step %q,", po.Outcome.Name, s.ID))
-				}
 			}
 		}
 		plan.Steps = append(plan.Steps, ps)
 	}
-	// The default outcome's assertions judge the last main step's action
-	if d := plan.Default; d != nil && len(plan.Steps) > 0 {
-		last := plan.Steps[len(plan.Steps)-1]
-		for i, a := range d.Asserts {
-			c.reads(a, d.Outcome.Assert[i], last, fmt.Sprintf("outcome %q, checked after the last step %q,", d.Outcome.Name, last.Step.ID))
-		}
-	}
+	// Assertions must read the result they judge; dart validate runs the
+	// same check
+	c.issues = append(c.issues, procedure.ReadIssues(doc.Path, proc, reg)...)
 	if len(c.issues) > 0 {
 		return nil, c.issues
 	}
@@ -138,14 +131,6 @@ func (c *compiler) assertion(call *procedure.Call) *Assertion {
 		return nil
 	}
 	return a
-}
-
-// reads reports an assertion that cannot read the result of ps's action.
-func (c *compiler) reads(a *Assertion, call *procedure.Call, ps *PlanStep, owner string) {
-	if a == nil || ps.Action == nil || a.Requires == "" || a.Requires == ps.Action.Observes {
-		return
-	}
-	c.errorf(call.TypePos, "assertion %s of %s reads the result of a %s action, but step %q runs %s", call.Type, owner, a.Requires, ps.Step.ID, ps.runs())
 }
 
 // step compiles a main or then: step.
@@ -175,9 +160,6 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 	for _, call := range s.Assert {
 		a := c.assertion(call)
 		if a != nil && ps.Action != nil {
-			if a.Requires != "" && a.Requires != ps.Action.Observes {
-				c.errorf(call.TypePos, "assertion %s reads the result of a %s action, but step %q runs %s", call.Type, a.Requires, s.ID, ps.runs())
-			}
 			if contains(ps.Action.ImplicitUnless, call.Type) {
 				ps.implicit = false
 			}
@@ -261,12 +243,4 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
-}
-
-// runs says what the step runs, for messages.
-func (ps *PlanStep) runs() string {
-	if ps.Action.Name == ScriptAction {
-		return "a script"
-	}
-	return ps.Action.Name
 }

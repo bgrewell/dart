@@ -173,7 +173,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return usageErr("%s is a suite: run it with dart test", f.target)
 	}
 	plan, compileIssues := engine.Compile(doc, reg)
-	issues = append(issues, compileIssues...)
+	issues = issues.Merge(compileIssues)
 	if issues.HasErrors() {
 		reportDefinitionErrors(issues, f.format, stdout)
 		return exitcode.Usage

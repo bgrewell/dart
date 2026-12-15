@@ -27,6 +27,10 @@ func localNode() ifaces.Node {
 // assertions read: the exit code, stdout and stderr are byte for byte
 // those of the command run as it is.
 func TestKillableWrapperIsTransparent(t *testing.T) {
+	// Pid files go to a directory of the test's own, so other tests'
+	// commands cannot be mistaken for leftovers
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
 	node := localNode()
 	commands := []string{
 		"true",
@@ -61,14 +65,9 @@ func TestKillableWrapperIsTransparent(t *testing.T) {
 		})
 	}
 	// No pid file is left behind
-	left, err := filepath.Glob(filepath.Join(os.TempDir(), "dart-pid-*"))
+	left, err := filepath.Glob(filepath.Join(tmp, "dart-pid-*"))
 	require.NoError(t, err)
-	for _, f := range left {
-		info, err := os.Stat(f)
-		if err == nil {
-			assert.True(t, time.Since(info.ModTime()) > time.Minute, "a pid file was left: %s", f)
-		}
-	}
+	assert.Empty(t, left, "pid files were left")
 }
 
 // alive reports whether the process with pid exists.

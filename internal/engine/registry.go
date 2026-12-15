@@ -70,6 +70,10 @@ type StepContext struct {
 	// Logs stores the step's logs, such as a script's stderr. It is nil
 	// when the run keeps no record.
 	Logs LogSink
+	// Attempt, when set, is told of each try of a script as soon as it
+	// ends, and whether it will be tried again, so its event is written
+	// as the run goes.
+	Attempt func(a Attempt, retry bool)
 }
 
 // LogSink stores a step's logs in the run record.
@@ -219,6 +223,32 @@ func (r *Registry) Action(name string) (procedure.ParamCheck, bool) {
 		return nil, false
 	}
 	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+}
+
+// Requires implements procedure.ReadCatalog: the kind of result an
+// assertion type reads.
+func (r *Registry) Requires(assertion string) string {
+	if a, ok := r.assertions[assertion]; ok {
+		return a.Requires
+	}
+	return ""
+}
+
+// Observes implements procedure.ReadCatalog: the kind of result a step's
+// action produces, and what it runs, for messages.
+func (r *Registry) Observes(s *procedure.Step) (kind, runs string) {
+	name := ""
+	switch {
+	case s.Action != nil:
+		name, runs = s.Action.Type, s.Action.Type
+	case s.Script != nil && s.Script.Run != "":
+		name, runs = ScriptAction, "a script"
+	}
+	a, ok := r.actions[name]
+	if !ok || (s.Action != nil && a.Internal) {
+		return "", ""
+	}
+	return a.Observes, runs
 }
 
 // Assertion implements procedure.TypeCatalog.

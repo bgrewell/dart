@@ -4,6 +4,7 @@ package actions
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -173,7 +174,12 @@ case $n in 1) exit 4 ;; 2) echo nope ;; *) echo '{"tries": '$n'}' ;; esac
 `
 	var sleeps []time.Duration
 	l := &logs{}
-	obs, err := scriptAction(t, &sleeps).Run(context.Background(), engine.StepContext{StepID: "s", Logs: l},
+	// Each try is reported as it ends, before the delay
+	var reported []string
+	onAttempt := func(a engine.Attempt, retry bool) {
+		reported = append(reported, fmt.Sprintf("%d retry=%t sleeps=%d", a.Attempt, retry, len(sleeps)))
+	}
+	obs, err := scriptAction(t, &sleeps).Run(context.Background(), engine.StepContext{StepID: "s", Logs: l, Attempt: onAttempt},
 		engine.Params{"run": "s.sh", "path": writeScript(t, body), "retries": 3, "retry_delay": "2s"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"tries": float64(3)}, obs.Document)
@@ -184,16 +190,19 @@ case $n in 1) exit 4 ;; 2) echo nope ;; *) echo '{"tries": '$n'}' ;; esac
 	assert.Contains(t, obs.Script.Attempts[1].Error, "invalid output")
 	assert.Empty(t, obs.Script.Attempts[2].Error)
 	assert.Equal(t, []time.Duration{2 * time.Second, 2 * time.Second}, sleeps)
+	assert.Equal(t, []string{"1 retry=true sleeps=0", "2 retry=true sleeps=1", "3 retry=false sleeps=2"}, reported)
 	assert.Equal(t, "--- attempt 1 ---\ntry 1\n--- attempt 2 ---\ntry 2\n--- attempt 3 ---\ntry 3\n", l.files["stderr"])
 
 	// Out of retries, the last try's error is the step's
 	require.NoError(t, os.Remove(counter))
 	sleeps = nil
-	_, err = scriptAction(t, &sleeps).Run(context.Background(), engine.StepContext{StepID: "s"},
+	reported = nil
+	_, err = scriptAction(t, &sleeps).Run(context.Background(), engine.StepContext{StepID: "s", Attempt: onAttempt},
 		engine.Params{"run": "s.sh", "path": writeScript(t, body), "retries": 1})
 	require.Error(t, err)
 	assert.Equal(t, "script s.sh: invalid output: its stdout is not JSON (invalid character 'o' in literal null (expecting 'u')), where it must be one JSON object:\nnope (after 2 tries)", err.Error())
 	assert.Len(t, sleeps, 1)
+	assert.Equal(t, []string{"1 retry=true sleeps=0", "2 retry=false sleeps=1"}, reported, "the last try is not retried")
 }
 
 // A script that runs past its timeout is killed, with what it started,
