@@ -4,24 +4,20 @@ import (
 	"fmt"
 
 	"github.com/bgrewell/dart/internal/config"
+	"github.com/bgrewell/dart/internal/environment"
 	"github.com/bgrewell/dart/pkg/nodetypes"
 )
 
 // CleanupMode says which DART-owned resources, nodes and platform
 // resources, a run removes when it ends, normally or after an error. User
 // teardown steps run whatever the mode.
-type CleanupMode string
+type CleanupMode = environment.CleanupMode
 
+// The cleanup modes; see environment.CleanupMode.
 const (
-	// CleanupCreated removes what this run created. Nodes resumed from a
-	// checkpoint and platform resources adopted from an earlier run are
-	// kept. On a fresh run that is everything. The default.
-	CleanupCreated CleanupMode = "created"
-	// CleanupNone removes nothing, so a later run can --resume from the
-	// nodes' checkpoints.
-	CleanupNone CleanupMode = "none"
-	// CleanupAll removes resumed nodes and adopted resources too.
-	CleanupAll CleanupMode = "all"
+	CleanupCreated = environment.CleanupCreated
+	CleanupNone    = environment.CleanupNone
+	CleanupAll     = environment.CleanupAll
 )
 
 // RunModes are the command-line choices that shape a run's lifecycle.
