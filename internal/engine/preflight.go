@@ -2,70 +2,117 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/bgrewell/dart/internal/procedure"
 )
 
-// Preflight resolves every input, env, secret and os reference in the
-// procedure, in its steps, assertions and outcomes, before anything runs,
-// and returns every one that cannot be resolved. Secrets it reads are
-// registered with the resolver's redactor. References to step outputs are
-// left for the steps, which produce them.
-func Preflight(proc *procedure.Procedure, r *Resolver) error {
+// Preflight checks, before anything runs, everything about the procedure
+// that does not depend on its steps: it resolves every input, env, secret
+// and os reference, in its steps, assertions and outcomes, and runs each
+// action's Preflight check on its parameters as resolved, so a cli.exec
+// target that is not defined is reported up front. It returns every
+// problem together. Secrets it reads are registered with the resolver's
+// redactor. Parameters that refer to step outputs are left for the steps,
+// which produce them; an input the procedure declares but that has no
+// value is left to BindInputs, which reports it.
+func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 	var errs []error
 	seen := map[string]bool{}
-	var visit func(v any)
-	visit = func(v any) {
+	// refs resolves the references in v and reports whether all of them
+	// could be: false when one fails or waits for a step
+	var refs func(v any) bool
+	refs = func(v any) bool {
+		ok := true
 		switch t := v.(type) {
 		case string:
 			parts, err := procedure.ParseTemplate(t)
 			if err != nil {
 				errs = append(errs, err)
-				return
+				return false
 			}
 			for _, p := range parts {
-				if !p.IsRef || seen[p.Ref] || strings.HasPrefix(p.Ref, "steps.") {
+				if !p.IsRef {
 					continue
 				}
-				seen[p.Ref] = true
-				if _, err := r.lookup(p.Ref); err != nil {
-					errs = append(errs, err)
+				if strings.HasPrefix(p.Ref, "steps.") || unboundInput(proc, r, p.Ref) {
+					ok = false
+					continue
 				}
+				if _, err := r.lookup(p.Ref); err != nil {
+					ok = false
+					if !seen[p.Ref] {
+						errs = append(errs, err)
+					}
+				}
+				seen[p.Ref] = true
 			}
 		case map[string]any:
-			keys := make([]string, 0, len(t))
-			for k := range t {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				visit(t[k])
+			for _, k := range sortedKeys(t) {
+				ok = refs(t[k]) && ok
 			}
 		case []any:
 			for _, e := range t {
-				visit(e)
+				ok = refs(e) && ok
 			}
 		}
+		return ok
 	}
-	calls := func(cs ...*procedure.Call) {
-		for _, c := range cs {
-			if c != nil {
-				visit(c.Params)
-			}
-		}
-	}
-	steps := func(list []*procedure.Step) {
+	steps := func(where string, list []*procedure.Step) {
 		for _, s := range list {
-			calls(s.Action)
-			calls(s.Assert...)
+			if c := s.Action; c != nil {
+				resolved, pending := Params{}, map[string]bool{}
+				for _, k := range sortedKeys(c.Params) {
+					if !refs(c.Params[k]) {
+						pending[k] = true
+						continue
+					}
+					val, err := r.Resolve(c.Params[k])
+					if err != nil {
+						pending[k] = true
+						continue
+					}
+					resolved[k] = val
+				}
+				if a, ok := reg.LookupAction(c.Type); ok && a.Preflight != nil {
+					for _, err := range a.Preflight(resolved, pending) {
+						errs = append(errs, fmt.Errorf("step %q%s: %w", s.ID, where, err))
+					}
+				}
+			}
+			for _, c := range s.Assert {
+				refs(c.Params)
+			}
 		}
 	}
-	steps(proc.Steps)
+	steps("", proc.Steps)
 	for _, o := range proc.Outcomes {
-		calls(o.Assert...)
-		steps(o.Then)
+		for _, c := range o.Assert {
+			refs(c.Params)
+		}
+		steps(fmt.Sprintf(" of outcome %q", o.Name), o.Then)
 	}
 	return errors.Join(errs...)
+}
+
+// unboundInput reports whether ref names an input the procedure declares
+// but that has no value: BindInputs has reported it already.
+func unboundInput(proc *procedure.Procedure, r *Resolver, ref string) bool {
+	name, ok := strings.CutPrefix(ref, "input.")
+	if !ok {
+		return false
+	}
+	_, bound := r.Inputs[name]
+	return !bound && proc.Input(name) != nil
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

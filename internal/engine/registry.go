@@ -58,6 +58,11 @@ type Action struct {
 	Run      ActionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// Preflight checks parameters, as resolved before the run, against
+	// the run's setting, such as the nodes it has; optional. A parameter
+	// that cannot be resolved yet, as it waits for a step's outputs, is
+	// in pending rather than in p.
+	Preflight func(p Params, pending map[string]bool) []error
 	// Implicit, when set, is an assertion every step of this action makes
 	// unless it has an assertion of a type in ImplicitUnless, such as
 	// cli.exec's check that the command exited 0. It is reported as an

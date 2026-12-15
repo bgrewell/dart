@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -18,7 +19,13 @@ func fakeRegistry(t *testing.T) *Registry {
 	reg := NewRegistry()
 	require.NoError(t, reg.AddAction(Action{
 		Name: "fake.ok", Observes: "fake",
-		Params: []Param{{Name: "doc", Type: ParamAny}, {Name: "code", Type: ParamInt}},
+		Params: []Param{{Name: "doc", Type: ParamAny}, {Name: "code", Type: ParamInt}, {Name: "node", Type: ParamString}},
+		Preflight: func(p Params, pending map[string]bool) []error {
+			if n, ok := p["node"]; ok && n != "here" && !pending["node"] {
+				return []error{fmt.Errorf("node %v is not defined", n)}
+			}
+			return nil
+		},
 		Run: func(_ context.Context, p Params) (*Observation, error) {
 			obs := &Observation{Kind: "fake", CLI: &CLIRecord{Stdout: "printed " + p.text("doc")}}
 			if doc, ok := p["doc"]; ok {

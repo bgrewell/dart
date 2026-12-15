@@ -78,6 +78,11 @@ steps:
     title: Two
     action: { type: cli.exec, command: "echo two" }
 `)
+	implicitFail := writeFile(t, dir, "implicit.yaml", procHead+`steps:
+  - id: one
+    title: One
+    action: { type: cli.exec, command: "FAIL" }
+`)
 	invalid := writeFile(t, dir, "invalid.yaml", procHead+`steps:
   - id: one
     title: One
@@ -102,6 +107,10 @@ steps:
 		{name: "an input", args: []string{passing, "--input", "who=Ada"}, code: 0, stdout: []string{"passed"}},
 		{name: "fails and skips", args: []string{failing}, code: 1,
 			stdout: []string{"✗ one  One", `✗ cli.contains: expected output containing "two", got ran: echo one`, "- two  Two", "skipped", "failed in", "1 failed, 1 skipped"}},
+		{name: "the implicit assertion is labelled the same when it fails", args: []string{implicitFail, "--color", "never"}, code: 1,
+			stdout: []string{"✗ cli.exit_code (implicit, exit code 0): expected exit code 0, got exit code 1"}},
+		{name: "and when it passes", args: []string{passing, "--color", "never"}, code: 0,
+			stdout: []string{"✓ cli.exit_code (implicit, exit code 0)\n"}},
 		{name: "verbose shows output", args: []string{failing, "-v"}, code: 1, stdout: []string{"stdout:", "ran: echo one", "stderr:", "err: echo one"}},
 		{name: "an invalid definition", args: []string{invalid}, code: 2,
 			stdout: []string{"invalid.yaml:8:21: error: action type browser.click is not available in this build", "the procedure is not valid; nothing ran"}},
@@ -265,6 +274,57 @@ steps:
 	}
 }
 
+// A cli.exec target with no node is refused before anything runs,
+// whether or not the target is a reference. Targets in outcomes' then:
+// steps are covered by the engine's pre-flight test, as dart run refuses
+// those outcomes until Phase 1 PR 5.
+func TestRunRefusesUndefinedTargets(t *testing.T) {
+	dir := t.TempDir()
+	static := writeFile(t, dir, "static.yaml", procHead+`steps:
+  - id: one
+    title: One
+    action: { type: cli.exec, command: "echo first-ran" }
+  - id: two
+    title: Two
+    action: { type: cli.exec, command: "x", target: control-plane }
+`)
+	templated := writeFile(t, dir, "templated.yaml", procHead+`inputs:
+  node: { type: string }
+  who: { type: string }
+steps:
+  - id: one
+    title: One
+    action: { type: cli.exec, command: "echo first-ran {{env.missing}}" }
+    outputs: { x: $.x }
+  - id: two
+    title: Two
+    action: { type: cli.exec, command: "x", target: "{{input.node}}" }
+  - id: three
+    title: Three
+    action: { type: cli.exec, command: "x {{input.who}}", target: "{{steps.one.outputs.x}}" }
+`)
+	tests := []struct {
+		name   string
+		args   []string
+		stderr []string
+	}{
+		{name: "a static target", args: []string{static}, stderr: []string{`step "two": node control-plane is not defined; environment files arrive in Phase 1 PR 8`}},
+		{name: "a target from an input, in one report with the other problems", args: []string{templated, "--input", "node=db"},
+			stderr: []string{"input who is required", "env.missing is not set", `step "two": node db is not defined`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, runTestEnv(nil), tt.args...)
+			assert.Equal(t, 2, code, stdout+stderr)
+			assert.NotContains(t, stdout, "first-ran")
+			assert.Contains(t, stderr, "nothing ran")
+			for _, s := range tt.stderr {
+				assert.Contains(t, stderr, s)
+			}
+		})
+	}
+}
+
 // Go's URL errors echo the URL, so a secret in a URL appears
 // percent-encoded; it must be redacted in that form too.
 func TestRunRedactsEncodedSecrets(t *testing.T) {
@@ -290,12 +350,12 @@ func TestRunExitCodes(t *testing.T) {
 	p := writeFile(t, dir, "p.yaml", procHead+`steps:
   - id: a
     title: A
-    action: { type: cli.exec, command: "x", target: web }
+    action: { type: http.request, url: "http://127.0.0.1:1/" }
 `)
 	code, stdout, _ := runCLI(t, runTestEnv(nil), p)
 	assert.Equal(t, 5, code)
 	assert.Contains(t, stdout, "! a  A")
-	assert.Contains(t, stdout, "node web is not defined; environment files arrive in Phase 1 PR 8")
+	assert.Contains(t, stdout, "connection refused")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

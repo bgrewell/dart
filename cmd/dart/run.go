@@ -160,19 +160,18 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return exitcode.Usage
 	}
 
+	// Everything that stops a run before it starts is reported together
 	redactor := &engine.Redactor{}
-	inputs, err := engine.BindInputs(doc.Procedure, f.inputs.values, redactor)
-	if err != nil {
-		return usageErr("%s", strings.ReplaceAll(err.Error(), "\n", "\ndart run: "))
-	}
-	secrets := &engine.Secrets{LookupEnv: env.lookupEnv, FilePath: f.secrets}
+	inputs, inputErr := engine.BindInputs(doc.Procedure, f.inputs.values, redactor)
+	secrets := &engine.Secrets{LookupEnv: env.lookupEnv}
+	var secretsErr error
 	if f.secrets != "" {
-		if secrets.File, err = engine.LoadSecretsFile(f.secrets); err != nil {
-			return usageErr("%v", err)
+		if secrets.File, secretsErr = engine.LoadSecretsFile(f.secrets); secretsErr == nil {
+			secrets.FilePath = f.secrets
 		}
 	}
 	resolver := &engine.Resolver{Inputs: inputs, Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
-	if err := engine.Preflight(doc.Procedure, resolver); err != nil {
+	if err := errors.Join(inputErr, secretsErr, engine.Preflight(doc.Procedure, reg, resolver)); err != nil {
 		return usageErr("%s\nnothing ran", redactor.String(strings.ReplaceAll(err.Error(), "\n", "\ndart run: ")))
 	}
 

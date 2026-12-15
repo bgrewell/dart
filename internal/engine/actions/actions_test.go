@@ -125,6 +125,33 @@ func TestCLIExecImplicit(t *testing.T) {
 	assert.Equal(t, []string{"cli.exit_code", "cli.exit_code_not"}, a.ImplicitUnless)
 }
 
+func TestCLIExecPreflightChecksTheTarget(t *testing.T) {
+	nodes := map[string]ifaces.Node{LocalTarget: &fakeNode{}}
+	a, _ := registry(t, Options{Nodes: nodes}).LookupAction("cli.exec")
+	tests := []struct {
+		name    string
+		params  engine.Params
+		pending map[string]bool
+		want    string
+	}{
+		{name: "the default target", params: engine.Params{"command": "x"}},
+		{name: "local", params: engine.Params{"command": "x", "target": "local"}},
+		{name: "an undefined target", params: engine.Params{"command": "x", "target": "control-plane"}, want: "node control-plane is not defined; environment files arrive in Phase 1 PR 8"},
+		{name: "a target that waits for a step", params: engine.Params{"command": "x"}, pending: map[string]bool{"target": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := a.Preflight(tt.params, tt.pending)
+			if tt.want == "" {
+				assert.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.EqualError(t, errs[0], tt.want)
+		})
+	}
+}
+
 func TestCLIExecTimeoutAndCancel(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)

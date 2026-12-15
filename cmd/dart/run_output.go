@@ -84,24 +84,18 @@ func (p *runPrinter) step(s *engine.StepResult) {
 }
 
 func (p *runPrinter) assertion(a *engine.AssertionResult) {
+	// The implicit assertion is labelled the same way whatever its status
 	name := a.Type
 	if a.Implicit {
-		name += " (implicit)"
+		name += p.dim.Sprint(" (implicit, " + a.Expected + ")")
 	}
 	switch a.Status {
 	case engine.StepPassed:
-		var notes []string
-		if a.Implicit {
-			notes = append(notes, "implicit")
-		}
-		if a.Expected != "" {
-			notes = append(notes, a.Expected)
-		}
 		detail := ""
-		if len(notes) > 0 {
-			detail = p.dim.Sprint(" (" + strings.Join(notes, ", ") + ")")
+		if !a.Implicit && a.Expected != "" {
+			detail = p.dim.Sprint(" (" + a.Expected + ")")
 		}
-		p.printf("      %s %s%s\n", p.pass.Sprint("✓"), a.Type, detail)
+		p.printf("      %s %s%s\n", p.pass.Sprint("✓"), name, detail)
 	case engine.StepFailed:
 		p.printf("      %s %s: expected %s, got %s\n", p.fail.Sprint("✗"), name, a.Expected, a.Actual)
 		if a.Message != "" {

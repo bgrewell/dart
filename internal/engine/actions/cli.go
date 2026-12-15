@@ -47,10 +47,28 @@ func cliExec(nodes map[string]ifaces.Node) engine.Action {
 		Run: func(ctx context.Context, p engine.Params) (*engine.Observation, error) {
 			return runCommand(ctx, nodes, p)
 		},
+		Preflight: func(p engine.Params, pending map[string]bool) []error {
+			if pending["target"] {
+				return nil
+			}
+			target, err := p.String("target", LocalTarget)
+			if err != nil {
+				return []error{err}
+			}
+			if _, ok := nodes[target]; !ok {
+				return []error{undefinedNode(target)}
+			}
+			return nil
+		},
 		Implicit:       exitCodeZero,
 		ImplicitType:   "cli.exit_code",
 		ImplicitUnless: []string{"cli.exit_code", "cli.exit_code_not"},
 	}
+}
+
+// undefinedNode is the error for a target with no node.
+func undefinedNode(target string) error {
+	return fmt.Errorf("node %s is not defined; environment files arrive in Phase 1 PR 8", target)
 }
 
 // exitCodeZero is the implicit assertion of a step that makes no
@@ -99,7 +117,7 @@ func runCommand(ctx context.Context, nodes map[string]ifaces.Node, p engine.Para
 	}
 	node, ok := nodes[target]
 	if !ok {
-		return nil, fmt.Errorf("node %s is not defined; environment files arrive in Phase 1 PR 8", target)
+		return nil, undefinedNode(target)
 	}
 	full := buildCommand(command, env, workdir)
 	obs := &engine.Observation{Kind: "cli", CLI: &engine.CLIRecord{Command: command, Target: target}}

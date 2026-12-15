@@ -82,10 +82,12 @@ What happens, in order:
 1. **Validation.** The procedure is validated as by `dart validate`, and
    its action and assertion types must exist in this build. Problems are
    printed in the `dart validate` format, and nothing runs.
-2. **Pre-flight.** Every `input`, `env`, `secret` and `os` reference in
-   the procedure is resolved. Any that cannot be, such as an unset
-   `env` value, a missing secret or an unreadable secrets file, is
-   reported, all together, and nothing runs.
+2. **Pre-flight.** The inputs are bound, every `input`, `env`, `secret`
+   and `os` reference in the procedure is resolved, and every `cli.exec`
+   `target` is checked, including one given by a reference such as
+   `{{input.node}}`. Problems, such as a missing required input, an
+   unset `env` value, a missing secret, an unreadable secrets file or a
+   target with no node, are reported all together, and nothing runs.
 3. **Steps.** The steps run in order. The first step that fails or errors
    ends the run, and the steps after it are skipped.
 
@@ -193,6 +195,10 @@ everywhere `dart run` reports them: the console, the JSON result, errors,
 and the recorded output of commands and responses. Their percent-encoded
 and JSON-escaped forms are replaced too, as URLs and JSON bodies carry
 them in those forms.
+
+A secret placed in a URL is not URL-encoded for you: one containing `&`,
+`/` or `#` is split by the server, and the pieces cannot be redacted.
+Encode such a secret before it goes into a URL, or send it in a header.
 
 ### Exit codes
 
@@ -496,6 +502,11 @@ such as one that cannot connect, is an error.
 | `json.contains` | `path`, `value` | Some match of the JSONPath `path` in the document equals `value`. |
 | `json.not_contains` | `path`, `value` | No match of `path` equals `value`. |
 | `output.equals` | `path`, `value` | `path` matches exactly one value, and it equals `value`. |
+
+The `cli.*` checks behave exactly as in legacy suites. For example, in
+`cli.regex` a `$` does not match before the newline that ends stdout
+unless the pattern turns on multi-line mode: use `(?m)^ready$`, not
+`^ready$`, for a command that prints `ready`.
 
 Numbers compare by value, so `2` equals `2.0`. The `json.*` and
 `output.equals` assertions fail when the response or stdout is not JSON.
