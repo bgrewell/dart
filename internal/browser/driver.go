@@ -72,6 +72,9 @@ type Options struct {
 	KillGrace time.Duration
 	// Env is the helper's environment; the process's own when nil.
 	Env []string
+	// NodeArgs go to node before the helper's script, such as
+	// --experimental-strip-types for TypeScript playwright: scripts.
+	NodeArgs []string
 	// command, for tests, replaces node <helper>.
 	command func(script string) *exec.Cmd
 }
@@ -124,6 +127,43 @@ type Driver struct {
 
 	mu       sync.Mutex
 	browsers []BrowserVersion
+	// stopped says why the helper was stopped, when a step stopped it.
+	stopped string
+}
+
+// ErrStopped is the error of a call to a helper a step stopped.
+var ErrStopped = errors.New("the browser helper was stopped")
+
+// StoppedError is a call to a helper a step stopped: it says why.
+type StoppedError struct{ Reason string }
+
+func (e *StoppedError) Error() string { return e.Reason }
+
+// Is makes a StoppedError ErrStopped.
+func (e *StoppedError) Is(target error) bool { return target == ErrStopped }
+
+// Stop stops the helper, with its browsers, for reason, which every later
+// call returns, as a StoppedError: a step does so when what it runs in
+// the helper cannot be stopped on its own, such as a playwright script
+// that timed out. The first reason is kept.
+func (d *Driver) Stop(reason string) {
+	d.mu.Lock()
+	if d.stopped == "" {
+		d.stopped = reason
+	}
+	d.mu.Unlock()
+	if d.proc != nil {
+		d.proc.stop()
+	}
+}
+
+func (d *Driver) stoppedErr() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopped == "" {
+		return nil
+	}
+	return &StoppedError{Reason: d.stopped}
 }
 
 // New returns a driver that starts its helper on first use.
@@ -147,11 +187,17 @@ func (d *Driver) Started() bool {
 // that and callSlack more before it stops a helper that does not answer.
 // The helper starts on the first call.
 func (d *Driver) Call(ctx context.Context, op string, params any, timeout time.Duration, out any) error {
+	if err := d.stoppedErr(); err != nil {
+		return err
+	}
 	if err := d.start(ctx); err != nil {
 		return err
 	}
 	raw, err := d.proc.call(ctx, op, params, timeout+callSlack)
 	if err != nil {
+		if stopped := d.stoppedErr(); stopped != nil {
+			return stopped
+		}
 		return err
 	}
 	if out == nil {
@@ -247,7 +293,7 @@ func (d *Driver) launch(ctx context.Context) error {
 	if d.opts.command != nil {
 		cmd = d.opts.command(script)
 	} else {
-		cmd = exec.Command(d.opts.Node, script)
+		cmd = exec.Command(d.opts.Node, append(append([]string{}, d.opts.NodeArgs...), script)...)
 	}
 	cmd.Dir = dir
 	cmd.Env = helperEnv(d.opts.Env, dir)
@@ -333,6 +379,40 @@ func checkNode(ctx context.Context, node string) error {
 		return fmt.Errorf("browser steps need Node %d or later; %s is %s (set DART_NODE to another node)", MinNode, node, v)
 	}
 	return nil
+}
+
+// NodeVersion runs node --version and returns its version, such as
+// 22.6.0.
+func NodeVersion(ctx context.Context, node string) (string, error) {
+	if node == "" {
+		node = "node"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("running %s --version: %w; %s", node, err, SetupHint)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(out)), "v"), nil
+}
+
+// TypeScript minimums: Node strips types from 22.6 behind
+// --experimental-strip-types, and on its own from 23.6.
+const (
+	MinTypeScriptNode       = "22.6.0"
+	UnflaggedTypeScriptNode = "23.6.0"
+)
+
+// TypeScriptArgs says what node arguments a TypeScript playwright script
+// needs on Node version, or why it cannot run there.
+func TypeScriptArgs(version string) ([]string, error) {
+	switch {
+	case compareVersions(version, MinTypeScriptNode) < 0:
+		return nil, fmt.Errorf("TypeScript playwright: scripts need Node 22.6 or later; this is Node %s; use .js/.mjs or upgrade", version)
+	case compareVersions(version, UnflaggedTypeScriptNode) < 0:
+		return []string{"--experimental-strip-types"}, nil
+	}
+	return nil, nil
 }
 
 // nodeMajor reads the major version from v20.1.0 or 20.1.0.

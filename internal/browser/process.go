@@ -12,8 +12,13 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// AnswersFDEnv names, in the helper's environment, the file descriptor
+// it answers on, when it is not stdout.
+const AnswersFDEnv = "DART_HELPER_ANSWERS_FD"
 
 // process is a running helper: its requests in flight, and how to stop
 // it with everything it started.
@@ -36,6 +41,11 @@ type process struct {
 
 	stopOnce sync.Once
 	stopErr  error
+
+	// onAnswers is set once an answer has come on the answers pipe:
+	// from then on, what the helper writes on stdout is logged, not read
+	// as answers, as the scripts it runs can write there.
+	onAnswers atomic.Bool
 }
 
 type answer struct {
@@ -53,7 +63,9 @@ type wireAnswer struct {
 }
 
 // startProcess starts cmd in a process group of its own and reads its
-// answers and its log.
+// answers and its log. Where an answers pipe can be passed, the helper
+// gets it as fd 3, named by AnswersFDEnv, and answers there; it answers
+// on stdout otherwise.
 func startProcess(cmd *exec.Cmd, dir string, log io.Writer, grace time.Duration) (*process, error) {
 	p := &process{cmd: cmd, dir: dir, log: log, tail: &lastLines{}, grace: grace,
 		pending: map[int64]chan answer{}, dead: make(chan struct{})}
@@ -73,20 +85,44 @@ func startProcess(cmd *exec.Cmd, dir string, log io.Writer, grace time.Duration)
 	if err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	answers, answersW, err := answersPipe(cmd)
+	if err != nil {
+		return nil, err
+	}
+	err = cmd.Start()
+	if answersW != nil {
+		_ = answersW.Close() // the helper has its own copy
+	}
+	if err != nil {
+		if answers != nil {
+			_ = answers.Close()
+		}
 		return nil, err
 	}
 	p.stdin = stdin
 	var readers sync.WaitGroup
 	readers.Add(2)
+	if answers != nil {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			defer func() { _ = answers.Close() }() // read to its end
+			if err := scanLines(answers, func(line []byte) {
+				p.onAnswers.Store(true)
+				p.dispatch(line)
+			}); err != nil {
+				p.logf("reading the helper's answers: %v", err)
+			}
+		}()
+	}
 	go func() {
 		defer readers.Done()
 		_, _ = io.Copy(io.MultiWriter(p.log, p.tail), stderr) // the log ends when the helper does
 	}()
 	go func() {
 		defer readers.Done()
-		if err := scanLines(stdout, p.dispatch); err != nil {
-			p.logf("reading the helper's answers: %v", err)
+		if err := scanLines(stdout, p.stdoutLine); err != nil {
+			p.logf("reading the helper's stdout: %v", err)
 		}
 	}()
 	go func() {
@@ -103,6 +139,17 @@ func startProcess(cmd *exec.Cmd, dir string, log io.Writer, grace time.Duration)
 		}
 	}()
 	return p, nil
+}
+
+// stdoutLine reads a line the helper wrote on stdout: an answer, until
+// the helper has answered on its answers pipe, and a line for the log
+// from then on.
+func (p *process) stdoutLine(line []byte) {
+	if p.onAnswers.Load() {
+		p.logf("stdout: %.2000s", line)
+		return
+	}
+	p.dispatch(line)
 }
 
 // dispatch hands an answer to the call waiting for it.

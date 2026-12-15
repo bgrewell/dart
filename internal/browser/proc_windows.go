@@ -2,7 +2,10 @@
 
 package browser
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 // setGroup does nothing on Windows, which has no process groups to
 // signal; Playwright ends its browsers when the helper's input closes.
@@ -17,3 +20,7 @@ func signalGroup(cmd *exec.Cmd, _ bool) {
 
 // sweep does nothing on Windows.
 func sweep(string) {}
+
+// answersPipe gives the helper no pipe on Windows, which cannot pass one:
+// it answers on stdout, and keeps what a script writes there off it.
+func answersPipe(*exec.Cmd) (*os.File, *os.File, error) { return nil, nil, nil }
