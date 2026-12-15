@@ -17,6 +17,12 @@ inputs:
   max_deployments: { type: integer, description: The deployment quota (0 for none), default: 0 }
   ready_after: { type: string, description: How long the app reports it is starting, default: 0s }
   clock: { type: string, description: A fixed time for every created_at, default: "2026-12-01T09:00:00Z" }
+  # The fixture users' passwords, for the browser procedures: without
+  # them, no one can sign in, which the API-only suite does not need.
+  # Strings, as a secret input cannot have a default; a case gives them
+  # from secrets, which are redacted wherever they appear
+  admin_password: { type: string, description: The admin user's password, default: "" }
+  disabled_password: { type: string, description: The disabled user's password, default: "" }
 
 steps:
   - id: locate
@@ -56,6 +62,8 @@ steps:
         ready_after: "{{input.ready_after}}"
         clock: "{{input.clock}}"
         token: "{{secret.fixture_token}}"
+        admin_password: "{{input.admin_password}}"
+        disabled_password: "{{input.disabled_password}}"
     outputs:
       pid: $.pid
     assert:

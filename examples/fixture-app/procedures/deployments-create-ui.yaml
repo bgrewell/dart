@@ -1,0 +1,251 @@
+# Creates a deployment through the fixture app's pages, in a browser, and
+# checks it across every interface the app has, in the same run: the
+# browser shows it, the API lists it, the data file on the node holds it,
+# and the API agrees who signed in. At the deployment quota, the form
+# shows the API's refusal, and the procedure ends with its quota-exceeded
+# outcome, after checking that the refusal left nothing behind.
+#
+# A procedure of its own beside fixture.deployments.create, which creates
+# through the API: the two share their checks, not their steps.
+version: 1
+kind: procedure
+
+id: fixture.deployments.create-ui
+title: Create a deployment in the browser
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist. Each case has
+# browser sessions of its own, so this procedure signs in itself, as
+# fixture.session.authenticated does.
+requires: [fixture.app.wait-ready]
+description: >
+  Signs in, opens the new-deployment form, and creates a deployment. Created,
+  it must be in the deployments table, listed by the API and stored in the
+  app's data file. Refused at the quota, the form says so, and the
+  deployment must not be listed at all.
+
+inputs:
+  name: { type: string, description: The deployment to create, example: campus-1 }
+  username: { type: string, description: The user to sign in as, default: admin }
+  password: { type: secret, description: The user's password }
+
+sessions:
+  ui:
+    type: browser
+    base_url: "http://{{env.nodes.app.ipv4}}:{{env.port}}"
+    # The same picture every run: size, density, colors and no motion
+    viewport: { width: 1280, height: 800 }
+    device_scale_factor: 1
+    color_scheme: light
+    reduced_motion: true
+    locale: en-US
+    timezone: UTC
+  # The API, signed in as the same user, with a cookie jar of its own
+  api:
+    type: http
+    base_url: "http://{{env.nodes.app.ipv4}}:{{env.port}}"
+    timeout: 10s
+
+outcomes:
+  success:
+    default: true
+  quota-exceeded:
+    assert:
+      - type: browser.text
+        session: ui
+        target: { role: alert }
+        equals: Deployment limit reached
+    then:
+      - id: no-partial-deployment
+        title: Check the refused deployment was not created
+        action:
+          type: http.request
+          session: api
+          url: /api/deployments
+        assert:
+          - type: http.status
+            value: 200
+          - type: json.not_contains
+            path: "$[*].name"
+            value: "{{input.name}}"
+      - id: not-in-the-table
+        title: Check the deployments table does not show it
+        action:
+          type: browser.goto
+          session: ui
+          url: /deployments
+        assert:
+          - type: browser.hidden
+            target: { role: cell, name: "{{input.name}}", exact: true }
+        capture: { screenshot: deployments-after-refusal }
+
+steps:
+  - id: open
+    title: Open the sign-in page
+    action:
+      type: browser.goto
+      session: ui
+      url: /login
+    assert:
+      - type: browser.visible
+        target: { role: heading, name: Sign in }
+
+  - id: username
+    title: Enter the username
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Username }
+      value: "{{input.username}}"
+
+  - id: password
+    title: Enter the password
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Password }
+      value: "{{input.password}}"
+
+  - id: sign-in
+    title: Sign in
+    action:
+      type: browser.click
+      session: ui
+      target: { role: button, name: Sign in }
+    assert:
+      - type: browser.url
+        matches: /deployments$
+      - type: browser.text
+        target: { testid: user }
+        equals: "{{input.username}}"
+    capture: { screenshot: deployments-before }
+
+  - id: new
+    title: Open the new-deployment form
+    action:
+      type: browser.click
+      session: ui
+      target: { role: link, name: Create deployment }
+    assert:
+      - type: browser.visible
+        target: { role: heading, name: New deployment }
+
+  - id: name
+    title: Enter the deployment's name
+    action:
+      type: browser.fill
+      session: ui
+      target: { label: Name }
+      value: "{{input.name}}"
+    assert:
+      - type: browser.value
+        target: { label: Name }
+        equals: "{{input.name}}"
+    capture: { screenshot: new-deployment-form }
+
+  - id: create
+    title: Create the deployment
+    action:
+      type: browser.click
+      session: ui
+      target: { role: button, name: Create }
+    decide: [quota-exceeded]
+    assert:
+      - type: browser.url
+        matches: /deployments$
+      - type: browser.visible
+        target: { role: cell, name: "{{input.name}}", exact: true }
+    capture: { screenshot: after-create }
+
+  - id: table
+    title: Read the deployments table
+    description: >
+      A script reads the whole table, so that it can be checked, and
+      compared with the API's list, at once.
+    script:
+      playwright: scripts/deployments-table.mjs#readDeployments
+      session: ui
+      timeout: 30s
+      idempotent: true
+      mutates: false
+      destructive: false
+      inputs:
+        name: "{{input.name}}"
+    assert:
+      - type: json.count
+        path: "$.rows[?@.name == '{{input.name}}']"
+        equals: 1
+      - type: json.matches
+        path: "$.rows[*].id"
+        pattern: ^dep-[0-9]{4}$
+    outputs:
+      id: $.row.id
+      created_at: $.row.created_at
+      count: $.count
+
+  # The checks behind the page, which a guide for people leaves out
+
+  - id: api-lists-it
+    title: Check the API lists the same deployments
+    documentation: { include: false }
+    action:
+      type: http.request
+      session: api
+      url: /api/deployments
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.count
+        path: "$[*]"
+        equals: "{{steps.table.outputs.count}}"
+      - type: json.equals
+        path: "$[?@.name == '{{input.name}}']"
+        value:
+          - id: "{{steps.table.outputs.id}}"
+            name: "{{input.name}}"
+            created_at: "{{steps.table.outputs.created_at}}"
+
+  - id: stored-on-node
+    title: Check the app's data file on the node holds the deployment
+    documentation: { include: false }
+    action:
+      type: cli.exec
+      target: app
+      command: cat {{env.state_dir}}/data.json
+    assert:
+      - type: json.contains
+        path: "$.deployments[*].id"
+        value: "{{steps.table.outputs.id}}"
+      - type: json.contains
+        path: "$.deployments[*].name"
+        value: "{{input.name}}"
+
+  - id: api-sign-in
+    title: Sign in to the API as the same user
+    documentation: { include: false }
+    action:
+      type: http.request
+      session: api
+      method: POST
+      url: /login
+      form:
+        username: "{{input.username}}"
+        password: "{{input.password}}"
+    assert:
+      # The sign-in redirects to the deployments page, which the session
+      # follows with its new cookie
+      - type: http.status
+        value: 200
+
+  - id: whoami
+    title: Check the API knows who signed in
+    documentation: { include: false }
+    action:
+      type: http.request
+      session: api
+      url: /api/whoami
+    assert:
+      - type: http.status
+        value: 200
+      - type: json.contains
+        path: $.user
+        value: "{{input.username}}"

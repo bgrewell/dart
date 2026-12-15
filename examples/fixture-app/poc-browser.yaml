@@ -1,0 +1,72 @@
+# The Phase 2 proof of concept: the Phase 1 workflow, with a person's part
+# done in a real browser. It signs in, creates a deployment through the
+# app's pages with screenshots, and checks the same deployment through the
+# API and in the data file on the node, all in one run; then it is refused
+# at the quota through the form, and refused wrong and disabled
+# credentials. Runs unchanged on env-local.yaml and env-lxd.yaml; the
+# browser runs on DART's machine either way.
+#
+#   make fixture-app
+#   dart browser install          # or see docs/procedures.md, "Browser"
+#   umask 077
+#   printf 'fixture_token: %s\nfixture_admin_password: %s\nfixture_disabled_password: %s\n' \
+#     "$(openssl rand -hex 16)" "$(openssl rand -hex 12)" "$(openssl rand -hex 12)" > fixture-secrets.yaml
+#   dart test examples/fixture-app/poc-browser.yaml --path examples/fixture-app \
+#     --env examples/fixture-app/env-local.yaml --secrets fixture-secrets.yaml
+#
+# The cases share one app and one data file, and run in this order: each
+# depends on the state the ones before it left. dart test runs every case
+# whatever the others do, so stop runs last even when a case fails.
+version: 1
+kind: suite
+
+id: fixture.poc-browser
+title: Fixture app proof of concept, in the browser
+
+cases:
+  - id: install
+    procedure: fixture.app.install
+  - id: start
+    procedure: fixture.app.start
+    inputs:
+      # One deployment allowed, so the second create hits the quota
+      max_deployments: 1
+      ready_after: 3s
+      admin_password: "{{secret.fixture_admin_password}}"
+      disabled_password: "{{secret.fixture_disabled_password}}"
+  - id: wait-ready
+    procedure: fixture.app.wait-ready
+  - id: sign-in
+    procedure: fixture.session.authenticated
+    inputs:
+      password: "{{secret.fixture_admin_password}}"
+  - id: create
+    procedure: fixture.deployments.create-ui
+    inputs:
+      name: campus-1
+      password: "{{secret.fixture_admin_password}}"
+  - id: over-quota
+    procedure: fixture.deployments.create-ui
+    inputs:
+      name: campus-2
+      password: "{{secret.fixture_admin_password}}"
+    expect:
+      outcome: quota-exceeded
+  # The negative scenarios: each passes only when its run ends with the
+  # outcome it names
+  - id: invalid-credentials
+    procedure: fixture.session.authenticated
+    inputs:
+      # The disabled user's password is not the admin's
+      password: "{{secret.fixture_disabled_password}}"
+    expect:
+      outcome: invalid-credentials
+  - id: account-disabled
+    procedure: fixture.session.authenticated
+    inputs:
+      username: disabled
+      password: "{{secret.fixture_disabled_password}}"
+    expect:
+      outcome: account-disabled
+  - id: stop
+    procedure: fixture.app.stop

@@ -150,6 +150,39 @@ jobs:
           DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run "$RUNNER_TEMP/browser-signin-remote.yaml" \
             --env-value app_url=http://127.0.0.1:18091 --input name=ci-remote-1 --artifacts-dir poc-artifacts/browser-signin-remote
 
+      # Phase 2 proof of concept: the Phase 1 workflow with the browser,
+      # on this runner, with Chromium from the browser directory. Traces
+      # are off (the sessions' default): a trace holds what was typed
+      - name: Run the browser proof of concept
+        if: ${{ !cancelled() }}
+        run: |
+          umask 077
+          secrets="$RUNNER_TEMP/fixture-browser-secrets.yaml"
+          printf 'fixture_token: %s\nfixture_admin_password: %s\nfixture_disabled_password: %s\n' \
+            "$(openssl rand -hex 16)" "$(openssl rand -hex 12)" "$(openssl rand -hex 12)" > "$secrets"
+          rec=poc-artifacts/browser-suite
+          bin/dart test examples/fixture-app/poc-browser.yaml --path examples/fixture-app \
+            --env examples/fixture-app/env-local.yaml --secrets "$secrets" --artifacts-dir "$rec"
+          # The screenshots each step took
+          for shot in sign-in/screenshots/open-sign-in-page sign-in/screenshots/password-credentials \
+            sign-in/screenshots/sign-in-after-sign-in create/screenshots/sign-in-deployments-before \
+            create/screenshots/name-new-deployment-form create/screenshots/create-after-create \
+            over-quota/screenshots/create-after-create over-quota/screenshots/not-in-the-table-deployments-after-refusal \
+            invalid-credentials/screenshots/sign-in-after-sign-in account-disabled/screenshots/sign-in-after-sign-in; do
+            file "$rec/cases/$shot.png" | grep -q 'PNG image data'
+          done
+          # No secret in any file of the record, but for a trace, which
+          # holds what was typed (there are none: traces are off)
+          if find "$rec" -name '*-trace.zip' | grep -q .; then echo "a trace was kept" >&2; exit 1; fi
+          for key in fixture_token fixture_admin_password fixture_disabled_password; do
+            value=$(sed -n "s/^$key: //p" "$secrets")
+            if grep -rlF -- "$value" "$rec" | grep -v -- '-trace\.zip$'; then
+              echo "$key is in the files above" >&2
+              exit 1
+            fi
+          done
+          rm -f "$secrets"
+
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app
         if: ${{ always() }}
