@@ -96,6 +96,11 @@ type HTTPRecord struct {
 	DurationMS int64    `json:"duration_ms"`
 }
 
+// View returns the document an output or assertion with from: reads:
+// the action's JSON document when from is empty, or the named view of
+// its result, such as procedure.OutputFromResponse.
+func (o *Observation) View(from string) (any, bool) { return o.view(from) }
+
 // view returns the document an output with from: reads: the action's
 // JSON document when from is empty, or the named view of its result.
 func (o *Observation) view(from string) (any, bool) {

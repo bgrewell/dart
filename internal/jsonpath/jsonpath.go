@@ -32,3 +32,8 @@ func (p *Path) Select(doc any) []any {
 
 // String returns the query as written.
 func (p *Path) String() string { return p.src }
+
+// Singular reports whether the path is a singular query (RFC 9535,
+// 2.3.5.1): one made of name and index selectors only, which matches at
+// most one value.
+func (p *Path) Singular() bool { return p.path.Query().Singular() != nil }

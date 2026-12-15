@@ -131,6 +131,9 @@ type Assertion struct {
 	Eval     AssertionFunc
 	// Check adds static checks of literal parameter values; optional.
 	Check func(Params) []Problem
+	// OneOf lists groups of parameters of which exactly one must be
+	// given, whether as a literal or a reference; optional.
+	OneOf [][]string
 	// Live is set on an assertion that reads the system rather than the
 	// step's observation, such as one that looks at a browser page, so
 	// evaluating it again can give another answer. A decision point with a
@@ -266,7 +269,26 @@ func (r *Registry) Assertion(name string) (procedure.ParamCheck, bool) {
 	if !ok {
 		return nil, false
 	}
-	return func(p map[string]any) []Problem { return checkParams(a.Params, a.Check, p) }, true
+	return func(p map[string]any) []Problem {
+		return append(checkOneOf(a.OneOf, p), checkParams(a.Params, a.Check, p)...)
+	}, true
+}
+
+// checkOneOf checks that exactly one parameter of each group is given.
+func checkOneOf(groups [][]string, params map[string]any) []Problem {
+	var problems []Problem
+	for _, g := range groups {
+		n := 0
+		for _, name := range g {
+			if _, ok := params[name]; ok {
+				n++
+			}
+		}
+		if n != 1 {
+			problems = append(problems, Problem{Message: "give exactly one of " + strings.Join(g, ", ")})
+		}
+	}
+	return problems
 }
 
 // checkParams checks parameters against their specs: unknown and missing

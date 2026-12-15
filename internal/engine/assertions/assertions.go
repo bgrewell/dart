@@ -1,7 +1,9 @@
 // Package assertions provides the engine's built-in assertion types:
-// cli.* for every legacy evaluate check, http.status, and json.contains,
-// json.not_contains and output.equals, which read an action's JSON
-// document.
+// cli.* for every legacy evaluate check; http.status, http.header and
+// http.duration; and json.contains, json.not_contains, output.equals,
+// json.equals, json.count, json.matches, json.exists and json.type,
+// which read an action's JSON document or, given from: response, an
+// http.request's whole response.
 package assertions
 
 import (
@@ -19,7 +21,7 @@ import (
 
 // Register adds the built-in assertions to reg.
 func Register(reg *engine.Registry) error {
-	all := []engine.Assertion{httpStatus(), jsonContains(false), jsonContains(true), outputEquals()}
+	all := append([]engine.Assertion{httpStatus(), jsonContains(false), jsonContains(true), outputEquals()}, structuredAssertions()...)
 	for _, name := range eval.Names() {
 		all = append(all, cliCheck(name))
 	}
