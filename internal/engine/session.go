@@ -108,8 +108,10 @@ type sessionSet struct {
 	declared map[string]*PlanSession
 	open     map[string]Session
 	// opened are the sessions opened, in order.
-	opened   []*SessionResult
-	closed   bool
+	opened []*SessionResult
+	closed bool
+	// used are the sessions each step used, in order.
+	used     map[string][]string
 	resolver *Resolver
 	redactor *Redactor
 	emit     func(Event)
@@ -128,6 +130,7 @@ func (s *sessionSet) get(ctx context.Context, step, name string) (Session, error
 		return nil, fmt.Errorf("session %q: the run's sessions are closed", name)
 	}
 	if sess, ok := s.open[name]; ok {
+		s.noteUse(step, name)
 		return sess, nil
 	}
 	ps, ok := s.declared[name]
@@ -143,6 +146,7 @@ func (s *sessionSet) get(ctx context.Context, step, name string) (Session, error
 		return nil, fmt.Errorf("opening session %q: %w", name, err)
 	}
 	s.open[name] = sess
+	s.noteUse(step, name)
 	s.opened = append(s.opened, &SessionResult{Name: name, Kind: ps.Kind.Name, Step: step})
 	s.emit(Event{Type: EventSessionOpened, Step: step, Session: name, Status: "open", Value: map[string]any{"kind": ps.Kind.Name}, HasValue: true})
 	return sess, nil
@@ -195,4 +199,17 @@ func (s *sessionSet) peek(name string) (Session, bool) {
 	}
 	sess, ok := s.open[name]
 	return sess, ok
+}
+
+// noteUse is touch for a caller that holds s.mu.
+func (s *sessionSet) noteUse(step, name string) {
+	if step == "" {
+		return
+	}
+	if s.used == nil {
+		s.used = map[string][]string{}
+	}
+	if indexOf(s.used[step], name) < 0 {
+		s.used[step] = append(s.used[step], name)
+	}
 }

@@ -23,6 +23,7 @@ type Executor struct {
 	logs     func(stepID string) LogSink
 	files    func(stepID string) FileSink
 	api      func(stepID string) APISink
+	evidence func(stepID string) EvidenceSink
 	started  func(*PlanStep)
 	finished func(*StepResult)
 	event    func(Event)
@@ -169,6 +170,9 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 			return nil
 		}
 		sr, obs, p := e.runStepSafely(ctx, ps)
+		if !p {
+			e.stepEvidence(ctx, ps, sr, obs)
+		}
 		e.finish(res, sr)
 		panicked = panicked || p
 		if sr.Status != StepPassed {
@@ -363,7 +367,8 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	if m := ps.Step.Manual; m != nil {
 		sr.Mutates, sr.Destructive = m.Mutates, m.Destructive
 	}
-	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps)}
+	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps),
+		Sensitive: func(s string) bool { return s != "" && e.redactor.String(s) != s }}
 	if sessions := e.sessions; sessions != nil {
 		step.Session = func(ctx context.Context, name string) (Session, error) {
 			return sessions.get(ctx, ps.Step.ID, name)
@@ -393,6 +398,11 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	ar.Observation = obs.redacted(e.redactor)
 	if o := ar.Observation; o != nil && o.Script != nil {
 		sr.Attempts = o.Script.Attempts
+	}
+	if o := ar.Observation; o != nil {
+		for _, w := range o.Warnings {
+			e.warn(ps.Step.ID, w)
+		}
 	}
 	var blocked *BlockedError
 	if errors.As(err, &blocked) {
@@ -681,7 +691,13 @@ func (e *Executor) liveEval(ctx context.Context, a *Assertion, live LiveContext,
 	}()
 	live.Session = func(string) (Session, bool) { return nil, false }
 	if sessions := e.sessions; sessions != nil {
-		live.Session = sessions.peek
+		live.Session = func(name string) (Session, bool) {
+			sess, ok := sessions.peek(name)
+			if ok {
+				sessions.touch(live.Step, name)
+			}
+			return sess, ok
+		}
 	}
 	return a.LiveEval(ctx, live, params)
 }

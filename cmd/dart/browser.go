@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/bgrewell/dart/internal/browser"
+	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/runrecord"
 )
 
@@ -29,7 +33,14 @@ type browserHost struct {
 	mu  sync.Mutex
 	d   *browser.Driver
 	log *capLog
+	// console and network are the run's browser logs, as JSON lines, and
+	// traces the sessions' traces to keep, by session.
+	console, network *capLog
+	traces           []keptTrace
 }
+
+// keptTrace is a session's trace, in the helper's directory.
+type keptTrace struct{ session, path string }
 
 // newBrowserHost reads DART_NODE and DART_PLAYWRIGHT_DIR from env.
 func newBrowserHost(env runEnv) *browserHost {
@@ -78,7 +89,7 @@ func (h *browserHost) begin(procDir string) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.log = &capLog{}
+	h.log, h.console, h.network, h.traces = &capLog{}, &capLog{jsonl: true}, &capLog{jsonl: true}, nil
 	h.d = browser.New(browser.Options{Node: h.node, PlaywrightDir: h.playwrightDir, SearchDirs: dirs, Log: h.log, Env: h.environ})
 }
 
@@ -97,16 +108,29 @@ func (h *browserHost) start() error {
 // for the manifest.
 func (h *browserHost) end(rec *runrecord.Recorder) ([]runrecord.ManifestDriver, error) {
 	h.mu.Lock()
-	d, log := h.d, h.log
-	h.d, h.log = nil, nil
+	d, log, console, network, traces := h.d, h.log, h.console, h.network, h.traces
+	h.d, h.log, h.console, h.network, h.traces = nil, nil, nil, nil, nil
 	h.mu.Unlock()
 	if d == nil || !d.Started() {
 		return nil, nil
 	}
-	errs := []error{d.Close(context.Background())}
+	var errs []error
+	// The traces are in the helper's directory, which closing removes
+	for _, t := range traces {
+		errs = append(errs, keepTrace(d, rec, t))
+	}
+	errs = append(errs, d.Close(context.Background()))
 	if rec != nil {
 		if _, err := rec.AddRunLog(helperLogName, log.Bytes()); err != nil {
 			errs = append(errs, err)
+		}
+		for name, l := range map[string]*capLog{"console": console, "network": network} {
+			if l.Len() == 0 {
+				continue
+			}
+			if _, err := rec.AddRunEvidence(runrecord.BrowserDir+"/"+name+".jsonl", bytes.NewReader(l.Bytes()), runrecord.EvidenceBrowserLog); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	p := d.Provenance()
@@ -120,11 +144,73 @@ func (h *browserHost) end(rec *runrecord.Recorder) ([]runrecord.ManifestDriver, 
 	return []runrecord.ManifestDriver{md}, errors.Join(errs...)
 }
 
+// keepTrace moves a session's trace into the record, as
+// browser/<session>-trace.zip, or, without a record, removes it.
+func keepTrace(d *browser.Driver, rec *runrecord.Recorder, t keptTrace) error {
+	f, err := d.TakeFile(t.path)
+	if err != nil {
+		return fmt.Errorf("the trace of session %s: %w", t.session, err)
+	}
+	if rec == nil {
+		return f.Close()
+	}
+	_, err = rec.AddRunEvidence(runrecord.BrowserDir+"/"+t.session+"-trace.zip", f, runrecord.EvidenceTrace)
+	return errors.Join(err, f.Close())
+}
+
+// TakeFile implements actions.BrowserFiles.
+func (h *browserHost) TakeFile(path string) (io.ReadCloser, error) {
+	d := h.driver()
+	if d == nil {
+		return nil, errors.New("browser sessions are not available here")
+	}
+	return d.TakeFile(path)
+}
+
+// KeepTrace implements actions.BrowserEvidence.
+func (h *browserHost) KeepTrace(session, path string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.d != nil {
+		h.traces = append(h.traces, keptTrace{session, path})
+	}
+}
+
+// AddBrowserEvents implements actions.BrowserEvidence: each console
+// message and request becomes a line of browser/console.jsonl or
+// browser/network.jsonl, with its session and step.
+func (h *browserHost) AddBrowserEvents(session, step string, ev actions.BrowserEvents) {
+	h.mu.Lock()
+	console, network := h.console, h.network
+	h.mu.Unlock()
+	if console == nil {
+		return
+	}
+	write := func(l *capLog, entries []map[string]any, dropped int) {
+		for _, e := range entries {
+			line := map[string]any{"session": session, "step": step}
+			for k, v := range e {
+				if k != "session" && k != "step" {
+					line[k] = v
+				}
+			}
+			l.writeJSON(line)
+		}
+		if dropped > 0 {
+			l.writeJSON(map[string]any{"session": session, "step": step, "dropped": dropped})
+		}
+	}
+	write(console, ev.Console, ev.DroppedConsole)
+	write(network, ev.Network, ev.DroppedNetwork)
+}
+
 // capLog keeps a log up to maxHelperLog bytes, safe for concurrent use.
 type capLog struct {
 	mu        sync.Mutex
 	b         bytes.Buffer
 	truncated bool
+	// jsonl marks a log of JSON lines, whose cut is noted as one.
+	jsonl bool
 }
 
 func (l *capLog) Write(p []byte) (int, error) {
@@ -141,12 +227,38 @@ func (l *capLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// writeJSON adds v as a line of JSON, whole or not at all.
+func (l *capLog) writeJSON(v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b.Len()+len(data)+1 > maxHelperLog {
+		l.truncated = true
+		return
+	}
+	l.b.Write(data)
+	l.b.WriteByte('\n')
+}
+
+// Len returns the log's length.
+func (l *capLog) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Len()
+}
+
 // Bytes returns the log, with a note when it was cut.
 func (l *capLog) Bytes() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := append([]byte{}, l.b.Bytes()...)
-	if l.truncated {
+	switch {
+	case l.truncated && l.jsonl:
+		out = append(out, `{"truncated":"the log was cut at 4 MiB"}`+"\n"...)
+	case l.truncated:
 		out = append(out, "\n[the log was cut at 4 MiB]\n"...)
 	}
 	return out

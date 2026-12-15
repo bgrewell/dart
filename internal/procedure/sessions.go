@@ -81,6 +81,7 @@ func (v *procValidator) sessions() {
 			v.assertionSession(sc, used, a, fmt.Sprintf("outcome %q", o.Name))
 		}
 	}
+	v.screenshots(sc, used)
 	for _, s := range v.proc.Sessions {
 		if !used[s.Name] {
 			v.warnf(s.Pos, "session %q is declared but no step uses it", s.Name)

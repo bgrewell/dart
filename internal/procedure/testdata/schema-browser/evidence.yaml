@@ -1,0 +1,22 @@
+version: 1
+kind: procedure
+id: schema.browser-evidence
+title: Browser evidence, and settings for repeatable screenshots
+sessions:
+  ui:
+    type: browser
+    device_scale_factor: 1.5
+    color_scheme: dark
+    reduced_motion: true
+    diagnostics: always
+    trace: on_failure
+steps:
+  - id: a
+    title: A
+    action: { type: browser.goto, session: ui, url: / }
+    capture: { screenshot: home }
+  - id: b
+    title: B
+    action: { type: browser.click, session: ui, target: { text: Go } }
+    capture:
+      screenshot: { name: table, full_page: false, target: { role: table }, session: ui }

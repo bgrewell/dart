@@ -164,6 +164,8 @@ type StepResult struct {
 	// nil when not given.
 	Mutates     *bool `json:"mutates,omitempty"`
 	Destructive *bool `json:"destructive,omitempty"`
+	// Evidence are the screenshots and DOM snapshots the step left.
+	Evidence []StepEvidence `json:"evidence,omitempty"`
 }
 
 // Confirmation is how a manual step was confirmed: the step's document.

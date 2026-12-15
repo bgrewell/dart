@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bgrewell/dart/internal/browser"
@@ -50,6 +51,11 @@ func browserSessionKind(d BrowserDriver) engine.SessionKind {
 			{Name: "locale", Type: engine.ParamString, Description: "The browser's locale, such as en-GB."},
 			{Name: "timezone", Type: engine.ParamString, Description: "The browser's time zone, such as Europe/London."},
 			{Name: "connect", Type: engine.ParamString, Description: "A Playwright browser server's ws:// or wss:// endpoint to run in, instead of launching a browser."},
+			{Name: "device_scale_factor", Type: engine.ParamAny, Description: "Device pixels per CSS pixel, such as 2 for a high-density screen (default 1)."},
+			{Name: "color_scheme", Type: engine.ParamString, Description: "The color scheme the page sees: light or dark."},
+			{Name: "reduced_motion", Type: engine.ParamBool, Description: "Ask the page to reduce its motion, as a person can (default false)."},
+			{Name: "diagnostics", Type: engine.ParamString, Description: "When a step that used the session leaves a screenshot and DOM snapshot of its page: on_failure (default), always or never."},
+			{Name: "trace", Type: engine.ParamString, Description: "Record a Playwright trace of the session, kept on_failure, always, or never (default)."},
 		},
 		Check: func(p engine.Params) []engine.Problem {
 			var out []engine.Problem
@@ -71,7 +77,7 @@ func browserSessionKind(d BrowserDriver) engine.SessionKind {
 					out = append(out, engine.Problem{Param: "viewport", Message: err.Error()})
 				}
 			}
-			return out
+			return append(out, checkEvidenceParams(p)...)
 		},
 		Open: func(ctx context.Context, name string, p engine.Params) (engine.Session, error) {
 			return openBrowserSession(ctx, d, name, p)
@@ -84,6 +90,15 @@ type browserSession struct {
 	name string
 	d    BrowserDriver
 	base *url.URL
+	// diagnostics and trace say when the session leaves evidence.
+	diagnostics, trace string
+
+	mu sync.Mutex
+	// masks are the targets filled with secrets, which the session's
+	// screenshots cover.
+	masks []map[string]any
+	// failed says a step that used the session failed.
+	failed bool
 }
 
 func openBrowserSession(ctx context.Context, d BrowserDriver, name string, p engine.Params) (*browserSession, error) {
@@ -136,6 +151,9 @@ func openBrowserSession(ctx context.Context, d BrowserDriver, name string, p eng
 		}
 		req["viewport"] = vp
 	}
+	if err := s.evidenceOptions(p, req); err != nil {
+		return nil, err
+	}
 	var opened struct {
 		Engine  string `json:"engine"`
 		Version string `json:"browser_version"`
@@ -145,11 +163,6 @@ func openBrowserSession(ctx context.Context, d BrowserDriver, name string, p eng
 	}
 	d.AddBrowser(browser.BrowserVersion{Engine: opened.Engine, Version: opened.Version})
 	return s, nil
-}
-
-// Close closes the session's page and browser context.
-func (s *browserSession) Close() error {
-	return s.d.Call(context.Background(), "close", map[string]any{"session": s.name}, openTimeout, nil)
 }
 
 // resolve returns the URL browser.goto opens: raw itself when it is
@@ -524,15 +537,28 @@ func (o browserOp) run(ctx context.Context, step engine.StepContext, p engine.Pa
 	if err := o.build(s, p, req); err != nil {
 		return nil, err
 	}
+	secret := o.op == "fill" && step.Sensitive != nil && step.Sensitive(fmt.Sprint(req["value"]))
+	if secret {
+		req["secret"] = true
+	}
 	var res struct {
-		URL   string `json:"url"`
-		Title string `json:"title"`
-		Value *any   `json:"value"`
+		URL       string `json:"url"`
+		Title     string `json:"title"`
+		Value     *any   `json:"value"`
+		InputType string `json:"input_type"`
 	}
 	start := time.Now()
 	err = s.d.Call(ctx, o.op, req, timeout, &res)
 	obs := &engine.Observation{Kind: procedure.SessionTypeBrowser, Browser: &engine.BrowserRecord{Session: s.name, URL: res.URL, Title: res.Title,
 		DurationMS: time.Since(start).Milliseconds()}}
+	if secret {
+		// Masked even when the fill failed: the field may hold part of it
+		t, _ := req["target"].(map[string]any)
+		s.mask(t)
+		if err == nil && res.InputType != "password" {
+			obs.Warnings = append(obs.Warnings, secretFieldWarning(t, res.InputType))
+		}
+	}
 	if err != nil {
 		return obs, fmt.Errorf("%s: %w", o.name, err)
 	}

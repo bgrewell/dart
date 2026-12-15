@@ -122,6 +122,10 @@ jobs:
           for i in $(seq 50); do curl -fs http://127.0.0.1:18091/api/health >/dev/null && break; sleep 0.1; done
           DART_SECRET_FIXTURE_ADMIN_PASSWORD="$pw" bin/dart run examples/procedures/browser-signin.yaml \
             --env-value app_url=http://127.0.0.1:18091 --input name=ci-browser-1 --artifacts-dir poc-artifacts/browser-signin
+          # Its screenshots, which the uploaded records carry
+          for shot in open-sign-in-page sign-in-deployments create-created; do
+            file "poc-artifacts/browser-signin/screenshots/$shot.png" | grep -q 'PNG image data'
+          done
 
       # A failed or canceled run can leave the app running
       - name: Stop the fixture app
