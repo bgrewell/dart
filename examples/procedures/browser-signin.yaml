@@ -1,6 +1,7 @@
 # A procedure that works through a web application's pages in a browser:
 # it signs in through the login form, creates a deployment through the
-# new-deployment form, and checks the list shows it.
+# new-deployment form, and checks the list shows it. It takes screenshots
+# of the pages as it goes, into the run record's screenshots/.
 #
 # It needs Node 20 or later and Playwright 1.65 or later on the machine
 # DART runs on (see docs/procedures.md, "Browser"):
@@ -40,7 +41,13 @@ sessions:
   ui:
     type: browser
     base_url: "{{env.app_url}}"
+    # The same picture every run: size, density, colors and no motion
     viewport: { width: 1280, height: 800 }
+    device_scale_factor: 1
+    color_scheme: light
+    reduced_motion: true
+    locale: en-US
+    timezone: UTC
 
 steps:
   - id: open
@@ -54,6 +61,7 @@ steps:
         contains: Sign in
       - type: browser.visible
         target: { role: heading, name: Sign in }
+    capture: { screenshot: sign-in-page }
 
   - id: username
     title: Enter the username
@@ -83,6 +91,7 @@ steps:
       - type: browser.text
         target: { testid: user }
         equals: "{{input.username}}"
+    capture: { screenshot: deployments }
 
   - id: new
     title: Open the new-deployment form
@@ -117,6 +126,10 @@ steps:
         matches: /deployments$
       - type: browser.visible
         target: { role: cell, name: "{{input.name}}", exact: true }
+    capture:
+      screenshot:
+        name: created
+        target: { role: table }
 
   - id: read-id
     title: Read the new deployment's ID from the list

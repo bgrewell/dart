@@ -298,13 +298,22 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── logs/
 │   ├── <step id>.stderr.log   what a script step's script wrote on stderr
 │   └── browser-helper.log     the browser helper's log, when a step used a browser
+├── screenshots/
+│   ├── <step id>-<name>.png   a step's capture.screenshot
+│   └── <step id>-failure.png  the page of a browser step that failed
+├── browser/
+│   ├── <step id>-dom.html     the DOM of a browser step that failed, redacted
+│   ├── console.jsonl          what the pages logged, and their errors
+│   ├── network.jsonl          the requests the pages made
+│   └── <session>-trace.zip    a browser session's Playwright trace, when it keeps one
 └── files/
     └── <step id>/       files the step captured
 ```
 
 `files/` exists only when a step captured something, `logs/` only when a
-script wrote on stderr or a step used a browser, and `api/` only when a
-step sent an HTTP request.
+script wrote on stderr or a step used a browser, `api/` only when a step
+sent an HTTP request, and `screenshots/` and `browser/` only when a step
+used a browser: see [What is recorded](#what-is-recorded).
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -313,7 +322,10 @@ A secret in a captured file's name is replaced with `***` too, with a
 warning. A binary file cannot be redacted: it is stored as it is, marked
 `"sensitivity": "unredacted-binary"` in the manifest, and `dart run`
 prints a warning when the run has secrets. There is no size limit on
-captured files yet; text files are read whole to be redacted.
+captured files yet; text files are read whole to be redacted. Browser
+screenshots and traces cannot be redacted either, and are marked
+`"sensitivity": "unredacted"`: see [What browser evidence may
+contain](#what-browser-evidence-may-contain).
 
 ### `events.jsonl`
 
@@ -343,6 +355,7 @@ and `step.finished`), and, where they apply, `step`, `action`,
 | `outcome.reached` | An outcome was reached: `outcome` names it. Also sent, with no `step`, when the main steps finish and the run reaches the default outcome. |
 | `decision.unclassified` | Nothing passed: `message` lists each set's passing and failing assertions. |
 | `decision.ambiguous` | More than one set passed in the same round. |
+| `step.warning` | Something about a step a person should know that does not change how it ended, in `message`: a secret typed into a field that shows it, or [browser evidence](#what-is-recorded) that could not be taken. `dart run` and `dart test` print it on stderr too. |
 | `step.finished` | A step ended, or was skipped. |
 | `session.opened` | A step used a [session](#sessions) for the first time, which opened it: `session` names it, `step` is the step, and `value` is `{"kind": "http"}`. |
 | `session.closed` | A session was closed, after the last step and before the environment's cleanup, however the run ended: `status` is `closed`, or `error` with why in `message`. |
@@ -361,7 +374,10 @@ The run's result, exactly as `dart run --format json` prints it (see
 opened [sessions](#sessions) lists them in `sessions`, in the order they
 opened, each with its `name`, `kind`, the `step` that opened it and, if
 it failed to close, `error`. A run that opened none has no `sessions`
-key.
+key. A step that left [browser evidence](#what-is-recorded) lists it in
+its `evidence`: each file's `kind` (`screenshot` or `dom`), `name` (the
+screenshot's, or `failure`, or `page`), `path` in the record, `session`,
+and the page's `url` and `title` when it was taken.
 
 ### `junit.xml`
 
@@ -439,13 +455,13 @@ still fails the job.
   }],
   "files": [{                         // every file in the record but the manifest
     "path": "files/make/report.txt",
-    "kind": "file",                   // record, definition, script, log, api or file
+    "kind": "file",                   // record, definition, script, log, api, file, screenshot, dom or trace
     "source": "execute",              // dart for the record's own files
     "sha256": "…",
     "size": 1832,
     "media_type": "text/plain; charset=utf-8",
     "step": "make",
-    "sensitivity": "redacted"         // or unredacted-binary
+    "sensitivity": "redacted"         // or unredacted-binary, or unredacted: a screenshot or a trace
   }]
 }
 ```
@@ -518,7 +534,8 @@ suites:
     files: [/var/log/myservice/*.log]
 ```
 
-`capture.screenshot` is not used until browser steps arrive.
+`capture.screenshot` takes a picture of a browser page: see
+[Screenshots](#screenshots).
 
 ## Outcomes
 
@@ -986,7 +1003,7 @@ Every step has an `id` and a `title`, and exactly one of `action`,
 | `assert` | A list of assertions, each `{type: <dotted.name>, ...}`. |
 | `decide` | The outcomes that can occur at this step (below). |
 | `outputs` | Names mapped to JSONPath expressions starting with `$`, or to `{path: ..., from: response}` (see [Outputs](#outputs)). |
-| `capture` | `screenshot: <name>` and `files: [...]`. |
+| `capture` | `screenshot: <name>`, or `screenshot: {name, full_page, target, session}` ([Screenshots](#screenshots)), and `files: [...]`. |
 | `documentation` | `include: false` leaves the step out of generated guides. |
 
 ### Manual steps
@@ -1696,6 +1713,11 @@ as different users if need be.
 | `locale` | The browser's locale, such as `en-GB`. |
 | `timezone` | The browser's time zone, such as `Europe/London`. |
 | `connect` | A Playwright browser server's `ws://` or `wss://` endpoint: the session's browser runs there, and nothing is launched here. Start one with `npx playwright run-server`, of the same Playwright version. |
+| `device_scale_factor` | Device pixels per CSS pixel, above 0 and at most 4 (default `1`): `2` takes screenshots as a high-density screen shows the page. |
+| `color_scheme` | `light` or `dark`: the color scheme the page sees, as `prefers-color-scheme`. |
+| `reduced_motion` | `true` asks the page to reduce its motion, as `prefers-reduced-motion` does (default `false`). |
+| `diagnostics` | When a step that used the session leaves [its page](#diagnostics): `on_failure` (default), `always` or `never`. |
+| `trace` | Record a [Playwright trace](#browser-logs-and-traces) of the session, kept `on_failure`, `always`, or `never` (default). |
 
 Parameters can use references, checked in pre-flight and applied when
 the session opens, as for `http` sessions. A session opens when a step
@@ -1797,6 +1819,150 @@ steps:
     assert: [{ type: browser.url, matches: /deployments$ }]
 ```
 
+### Screenshots
+
+A step takes a screenshot of a browser page with `capture.screenshot`:
+
+```yaml
+- id: sign-in
+  title: Sign in
+  action: { type: browser.click, target: { role: button, name: Sign in } }
+  assert: [{ type: browser.url, matches: /deployments$ }]
+  capture: { screenshot: deployments }
+
+- id: create
+  title: Create the deployment
+  action: { type: browser.click, target: { role: button, name: Create } }
+  capture:
+    screenshot:
+      name: created
+      target: { role: table }     # the element alone
+```
+
+The short form is a name; the long form is a mapping with `name` and:
+
+| Key | Meaning |
+|---|---|
+| `full_page` | The whole scrollable page, not only the viewport (default `false`). |
+| `target` | Only this element: a [target](#targets). Not with `full_page`. |
+| `session` | The browser session to take: by default the step's own, else `browser`, as for [assertions](#browser-assertions). |
+
+It is saved as `screenshots/<step id>-<name>.png`. A name is lowercase
+letters, digits, `.`, `_` and `-`, unique in the procedure, and not
+`failure` or `page`, which [diagnostics](#diagnostics) use; `dart
+validate` checks that no two screenshots would share a file.
+
+The screenshot is taken when the step has ended: after its action, its
+assertions or decision, and its outputs, so it shows the page the step
+was judged on, **whether the step passed or failed**. A screenshot of a
+failed step is often the one that matters, and taking it before the
+assertions would show the page before it had settled. A step can take a
+screenshot of a page whatever its action: an `http.request` step can
+take the browser's page after changing what it shows. A session no step
+has used has no page, and is not opened for a screenshot.
+
+A screenshot that cannot be taken makes a step that passed an error:
+evidence asked for must not go missing unseen. On a step that had failed
+already, it is a `step.warning`. Each screenshot is listed in the step's
+`evidence` in `results.json`, among its `artifacts` in the events, and
+in the manifest, with kind `screenshot`.
+
+### Repeatable screenshots
+
+The same page can look different from one run to the next: another
+window size, screen density, font smoothing, theme, an animation caught
+halfway, the time of day. For screenshots that change only when the
+application does, give the session what decides how it draws:
+
+```yaml
+sessions:
+  ui:
+    type: browser
+    viewport: { width: 1280, height: 800 }
+    device_scale_factor: 1
+    color_scheme: light
+    reduced_motion: true
+    locale: en-US
+    timezone: UTC
+```
+
+DART also stops CSS animations and hides the text cursor while it takes
+a screenshot. The browser engine, and its version, which the manifest
+records, and the fonts installed on the machine still matter: run
+documentation from one place, such as CI. DART does not compare
+screenshots between runs, and keeps none from an earlier run: every run
+takes its own.
+
+### Diagnostics
+
+When a step that used a browser session fails, errors or is
+unclassified, DART keeps the page as the step left it, with nothing to
+ask for:
+
+- `screenshots/<step id>-failure.png`: the viewport;
+- `browser/<step id>-dom.html`: the page's HTML as the browser had it,
+  redacted;
+- the page's URL and title, in the step's `evidence` in `results.json`.
+
+A step used a session when its action ran in it, or an assertion or
+screenshot looked at it. A step that used several keeps the page of the
+first as above, and of the others as `<step id>-<session>-failure.png`
+and `<step id>-<session>-dom.html`.
+
+The session's `diagnostics` says when: `on_failure` (the default),
+`always`, which keeps every step's page, as `<step id>-page.png`, or
+`never`. It is a setting of the session, beside `trace`, as both say
+what to keep of one browser, and a procedure with two can keep more of
+one; the default `browser` session takes it when declared. Diagnostics
+that cannot be taken are a `step.warning`; they never change how the
+step ended. They are bounded by 15 seconds.
+
+### Browser logs and traces
+
+The run keeps what its pages did, from every browser session, as JSON
+lines with each entry's `session` and `step`:
+
+- `browser/console.jsonl`: each console message, with `time`, `level`
+  (`log`, `warning`, `error`, ...) and `text`, and each uncaught error
+  in a page, with `level` `error` and `source` `pageerror`.
+- `browser/network.jsonl`: each request, with `time`, `method`, `url`,
+  `status`, `resource_type`, `duration_ms`, and `failure` for one that
+  failed. No headers, no bodies.
+
+Both are redacted. Each holds up to 4 MiB, and a session keeps up to
+5,000 entries of each between two steps; what is cut is counted in the
+file.
+
+A session with `trace: on_failure` or `always` records a [Playwright
+trace](https://playwright.dev/docs/trace-viewer): every action, a
+snapshot of the page before and after it, the console and the network.
+It is kept as `browser/<session>-trace.zip`, with `on_failure` only when
+a step that used the session failed, errored or was unclassified.
+Open it with `npx playwright show-trace browser/ui-trace.zip`.
+
+### What browser evidence may contain
+
+A screenshot shows whatever was on the screen, and DART cannot redact a
+picture: a name, an email address, a token on a settings page. DART
+**covers every field a step filled from a secret** in its screenshots,
+of that session, from then on, with Playwright's mask (a solid box), and
+a password field shows dots anyway. But a secret the application shows
+elsewhere, after it was typed, or one it was never given as a secret, is
+in the picture.
+
+When a step fills a secret into a field that is not a password field,
+which shows what is typed, the run warns, with a `step.warning` and on
+stderr, and still takes the step's screenshots, with the field covered.
+
+A **trace holds everything**: each action's values, secrets typed in
+included, the page's HTML and every request and response, headers and
+bodies. DART cannot redact it, and marks it `unredacted` in the
+manifest, as it does screenshots. Keep traces for debugging, not in
+records you share, and prefer fixture data, not real credentials, in
+runs whose evidence is published. The DOM snapshots and logs are
+redacted, as text: a secret DART knows is replaced, other personal data
+is not.
+
 ### What is recorded
 
 - Each browser action's result: the session, the page's URL and title
@@ -1811,11 +1977,16 @@ steps:
 - `logs/browser-helper.log`: the helper's log, redacted. It names each
   operation and how long it took, never the values sent: what a step
   fills in is not logged.
+- `screenshots/`: each step's [screenshot](#screenshots), and the
+  [diagnostics](#diagnostics) of a step that failed; `browser/`: their
+  DOM snapshots, the run's [console and network logs](#browser-logs-and-traces),
+  and traces.
 
-A value filled in from a secret is never recorded: it is not in the
-results, and an error that echoes a target or value is redacted like any
-other. Screenshots, traces and the browser's console come in a later
-release.
+A value filled in from a secret is never in the record's text: not in
+the results, the logs or the DOM snapshots, and an error that echoes a
+target or value is redacted like any other. Pictures and traces are
+another matter: see [What browser evidence may
+contain](#what-browser-evidence-may-contain).
 
 ## Suites
 
