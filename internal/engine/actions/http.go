@@ -105,6 +105,23 @@ func cookieNames(resp *http.Response) []string {
 	return names
 }
 
+// exchange records a request and the response it got, if any, for the
+// run record's api/ evidence.
+func exchange(stepID, session string, req *http.Request, sent []byte, resp *http.Response, data []byte, ms int64, err error) *engine.APIExchange {
+	ex := &engine.APIExchange{Step: stepID, Session: session, DurationMS: ms,
+		Request: engine.APIRequest{Method: req.Method, URL: req.URL.String(), Headers: engine.APIHeaders(req.Header), Body: engine.NewAPIBody(sent)}}
+	if err != nil {
+		ex.Error = err.Error()
+	}
+	if resp != nil {
+		ex.Response = &engine.APIResponse{Status: resp.StatusCode, Headers: engine.APIHeaders(resp.Header), Body: engine.NewAPIBody(data)}
+		if resp.Request != nil && resp.Request.URL.String() != ex.Request.URL {
+			ex.Response.URL = resp.Request.URL.String()
+		}
+	}
+	return ex
+}
+
 // addQuery adds the query parameter's values to raw's query. Without
 // one, raw is returned as it is.
 func addQuery(raw string, p engine.Params) (string, error) {
@@ -195,6 +212,8 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 		return nil, err
 	}
 	var body io.Reader
+	// sent is the body as sent, for the exchange's evidence
+	var sent []byte
 	isJSON, isForm := false, false
 	if p.Has("form") {
 		if p.Has("body") {
@@ -208,17 +227,20 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 		for k, v := range form {
 			values.Set(k, v)
 		}
-		body, isForm = strings.NewReader(values.Encode()), true
+		sent = []byte(values.Encode())
+		body, isForm = bytes.NewReader(sent), true
 	}
 	if raw, ok := p["body"]; ok && raw != nil {
 		switch b := raw.(type) {
 		case string:
+			sent = []byte(b)
 			body = strings.NewReader(b)
 		default:
 			data, err := json.Marshal(b)
 			if err != nil {
 				return nil, fmt.Errorf("encoding the body as JSON: %w", err)
 			}
+			sent = data
 			body, isJSON = bytes.NewReader(data), true
 		}
 	}
@@ -253,15 +275,23 @@ func doRequest(ctx context.Context, step engine.StepContext, transport http.Roun
 	obs := &engine.Observation{Kind: "http", HTTP: &engine.HTTPRecord{Method: method, URL: url, Session: name}}
 	start := time.Now()
 	resp, err := client.Do(req)
-	if err != nil {
-		obs.HTTP.DurationMS = time.Since(start).Milliseconds()
-		return obs, err
+	var data []byte
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }() // nothing to do about a failed close of a read body
+		data, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		if err != nil {
+			err = fmt.Errorf("reading the response: %w", err)
+		}
 	}
-	defer func() { _ = resp.Body.Close() }() // nothing to do about a failed close of a read body
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	obs.HTTP.DurationMS = time.Since(start).Milliseconds()
+	if step.API != nil {
+		ex := exchange(step.StepID, name, req, sent, resp, data, obs.HTTP.DurationMS, err)
+		if _, apiErr := step.API.AddAPIExchange(ex); apiErr != nil {
+			err = errors.Join(err, fmt.Errorf("recording the exchange: %w", apiErr))
+		}
+	}
 	if err != nil {
-		return obs, fmt.Errorf("reading the response: %w", err)
+		return obs, err
 	}
 	obs.HTTP.Status = resp.StatusCode
 	obs.HTTP.Body = string(data)

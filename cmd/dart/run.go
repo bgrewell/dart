@@ -554,6 +554,7 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 		engine.WithRunID(s.runID),
 		engine.WithFiles(rec.StepFiles),
 		engine.WithLogs(rec.StepLogs),
+		engine.WithAPI(rec.StepAPI),
 		engine.OnEvent(func(ev engine.Event) {
 			rec.Event(ev)
 			if s.onEvent != nil {

@@ -70,6 +70,9 @@ type StepContext struct {
 	// Logs stores the step's logs, such as a script's stderr. It is nil
 	// when the run keeps no record.
 	Logs LogSink
+	// API stores the HTTP exchanges the step makes. It is nil when the
+	// run keeps no record.
+	API APISink
 	// Session returns the run's session called name, opening it on
 	// first use. It is nil when the run has no sessions.
 	Session func(ctx context.Context, name string) (Session, error)

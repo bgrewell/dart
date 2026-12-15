@@ -30,11 +30,13 @@ const ManifestVersion = 2
 // The kinds and source of the record's own files, beside the artifacts
 // package's kinds for captured files.
 const (
-	KindRecord     artifacts.Kind   = "record"
-	KindDefinition artifacts.Kind   = "definition"
-	KindScript     artifacts.Kind   = "script"
-	KindLog        artifacts.Kind   = "log"
-	SourceDART     artifacts.Source = "dart"
+	KindRecord     artifacts.Kind = "record"
+	KindDefinition artifacts.Kind = "definition"
+	KindScript     artifacts.Kind = "script"
+	KindLog        artifacts.Kind = "log"
+	// KindAPI is an HTTP exchange's evidence under api/.
+	KindAPI    artifacts.Kind   = "api"
+	SourceDART artifacts.Source = "dart"
 )
 
 // Completion says whether a run ended on its own.
