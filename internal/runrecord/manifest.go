@@ -158,6 +158,10 @@ type ManifestDriver struct {
 	Protocol int              `json:"protocol,omitempty"`
 	Helper   string           `json:"helper_sha256,omitempty"`
 	Browsers []ManifestEngine `json:"browsers,omitempty"`
+	// Source says where the driver came from: env (DART_PLAYWRIGHT_DIR
+	// or DART_BROWSER_DIR), managed (the directory dart browser install
+	// fills by default) or node-resolution.
+	Source string `json:"source,omitempty"`
 }
 
 // ManifestEngine is a browser engine and its version.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bgrewell/dart/internal/artifacts"
+	"github.com/bgrewell/dart/internal/browser"
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/exitcode"
@@ -68,10 +69,11 @@ func runTest(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	return runSuite(ctx, args, stdout, stderr, runEnv{
-		lookupEnv: os.LookupEnv,
-		environ:   os.Environ,
-		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
-		isTTY:     isTerminal(stdout),
+		lookupEnv:  os.LookupEnv,
+		environ:    os.Environ,
+		nodes:      map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
+		isTTY:      isTerminal(stdout),
+		managedDir: browser.DefaultManagedDir,
 	})
 }
 

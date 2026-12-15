@@ -155,6 +155,7 @@ const OPS = {
     out.playwright = found.version;
     out.playwright_package = found.name;
     out.playwright_dir = found.dir;
+    out.playwright_from = found.from;
     return out;
   },
 
@@ -168,7 +169,11 @@ const OPS = {
     let browser;
     let ownsBrowser = false;
     if (p.connect) {
-      browser = await type.connect(p.connect, { timeout });
+      try {
+        browser = await type.connect(p.connect, { timeout });
+      } catch (e) {
+        throw versionMismatch(e, p.connect) || e;
+      }
       ownsBrowser = true;
     } else {
       const key = `${engine}/${p.headless !== false}`;
@@ -403,6 +408,25 @@ const OPS = {
     return result({ document: doc });
   },
 
+  // browsers says, for each engine, where Playwright looks for its
+  // browser and whether it is there: for dart browser check.
+  async browsers() {
+    if (!pw) throw new OpError('no_playwright', 'Playwright is not loaded');
+    const out = { browsers_path: process.env.PLAYWRIGHT_BROWSERS_PATH || '', engines: {} };
+    for (const engine of ['chromium', 'firefox', 'webkit']) {
+      const type = pw[engine];
+      if (!type) continue;
+      let executable = '';
+      try {
+        executable = type.executablePath();
+      } catch {
+        // this Playwright has no build of it here
+      }
+      out.engines[engine] = { executable, installed: executable !== '' && fs.existsSync(executable) };
+    }
+    return out;
+  },
+
   async shutdown() {
     await cleanup();
     setImmediate(() => process.exit(0));
@@ -441,6 +465,23 @@ function resolveFrom(dir) {
   } catch (e) {
     log(`scripts' imports of Playwright resolve from the scripts alone: ${plain(e.message)}`);
   }
+}
+
+// versionMismatch turns Playwright's refusal to connect to a browser
+// server of another version into an error that names both, or returns
+// null for any other error.
+function versionMismatch(e, endpoint) {
+  const msg = plain(e && e.message ? e.message : e);
+  if (!/version mismatch/i.test(msg)) return null;
+  const server = /server version:\s*v?([0-9][0-9.]*)/i.exec(msg);
+  const client = /client version:\s*v?([0-9][0-9.]*)/i.exec(msg);
+  const sv = server ? server[1] : 'another version';
+  const cv = client ? client[1] : 'this version';
+  return new OpError(
+    'version',
+    `the browser server at ${endpoint} runs Playwright ${sv}, but DART's browser helper uses Playwright ${cv}: ` +
+      'they must be the same version; run the server with the Playwright DART uses, or point DART at the server\'s (dart browser check says which DART uses)',
+  );
 }
 
 let loads = 0;

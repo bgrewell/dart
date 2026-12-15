@@ -60,9 +60,16 @@ type Options struct {
 	// PlaywrightDir, when set, is a directory whose node_modules holds
 	// playwright or playwright-core, looked in first: DART_PLAYWRIGHT_DIR.
 	PlaywrightDir string
+	// BrowserDir is a bundle dart browser install made, looked in after
+	// PlaywrightDir: DART_BROWSER_DIR.
+	BrowserDir string
+	// ManagedDir is the directory dart browser install fills by default,
+	// looked in after BrowserDir; "" when it does not exist, which leaves
+	// the order as it was.
+	ManagedDir string
 	// SearchDirs are where Node's resolution looks for Playwright after
-	// PlaywrightDir, in order: the procedure's directory, then the
-	// working directory.
+	// those, in order: the procedure's directory, then the working
+	// directory.
 	SearchDirs []string
 	// Log receives what the helper writes on stderr, and DART's own notes
 	// on it; it must be safe for concurrent use. Redacting it is the
@@ -86,6 +93,7 @@ type Info struct {
 	Playwright        string   `json:"playwright"`
 	PlaywrightPackage string   `json:"playwright_package"`
 	PlaywrightDir     string   `json:"playwright_dir"`
+	PlaywrightFrom    string   `json:"playwright_from"`
 	PlaywrightError   string   `json:"playwright_error"`
 	Capabilities      []string `json:"capabilities"`
 }
@@ -106,6 +114,9 @@ type Provenance struct {
 	Helper     string           `json:"helper_sha256"`
 	Browsers   []BrowserVersion `json:"browsers"`
 	Executable string           `json:"-"`
+	// Source says where Playwright came from: env, managed or
+	// node-resolution.
+	Source string `json:"source,omitempty"`
 }
 
 // Error is an error the helper reported for a request.
@@ -119,6 +130,7 @@ func (e *Error) Error() string { return e.Message }
 // Driver is a run's browser helper, started on first use.
 type Driver struct {
 	opts Options
+	res  Resolution
 
 	startOnce sync.Once
 	startErr  error
@@ -171,11 +183,17 @@ func New(opts Options) *Driver {
 	if opts.KillGrace == 0 {
 		opts.KillGrace = DefaultKillGrace
 	}
-	if opts.Node == "" {
-		opts.Node = "node"
-	}
-	return &Driver{opts: opts}
+	res := opts.Resolve()
+	opts.Node = res.Node
+	return &Driver{opts: opts, res: res}
 }
+
+// Resolution says what the driver runs: its node, and the bundle it uses,
+// if any.
+func (d *Driver) Resolution() Resolution { return d.res }
+
+// Info is the helper's hello, once it has started; nil before.
+func (d *Driver) Info() *Info { return d.info }
 
 // Started reports whether the helper was started.
 func (d *Driver) Started() bool {
@@ -242,9 +260,20 @@ func (d *Driver) Provenance() *Provenance {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	source, _ := d.Source()
 	return &Provenance{Name: "playwright", Version: d.info.Playwright, Package: d.info.PlaywrightPackage,
 		Node: d.info.Node, Protocol: d.info.Protocol, Helper: HelperSHA256(),
-		Browsers: append([]BrowserVersion{}, d.browsers...)}
+		Browsers: append([]BrowserVersion{}, d.browsers...), Source: source}
+}
+
+// Source says where the helper found Playwright, once it has: env,
+// managed or node-resolution, and, for env, the variable that named it.
+// An older helper that does not say gives "".
+func (d *Driver) Source() (source, envVar string) {
+	if d.info == nil || d.info.PlaywrightFrom == "" {
+		return "", ""
+	}
+	return d.opts.sourceOf(d.info.PlaywrightFrom)
 }
 
 // Close asks the helper to close its browsers and end, and stops it with
@@ -297,6 +326,10 @@ func (d *Driver) launch(ctx context.Context) error {
 	}
 	cmd.Dir = dir
 	cmd.Env = helperEnv(d.opts.Env, dir)
+	if d.res.BrowsersPath != "" {
+		// A bundle's Playwright uses the browsers installed beside it
+		cmd.Env = append(withoutVar(cmd.Env, "PLAYWRIGHT_BROWSERS_PATH"), "PLAYWRIGHT_BROWSERS_PATH="+d.res.BrowsersPath)
+	}
 	p, err := startProcess(cmd, dir, d.opts.Log, d.opts.KillGrace)
 	if err != nil {
 		_ = os.RemoveAll(dir) // nothing was started
@@ -325,16 +358,23 @@ func (d *Driver) launch(ctx context.Context) error {
 // searchPlaces are where the helper looks for Playwright, in order.
 func (d *Driver) searchPlaces() []map[string]any {
 	var out []map[string]any
-	if d.opts.PlaywrightDir != "" {
-		out = append(out, map[string]any{"dir": d.opts.PlaywrightDir, "exact": true})
-	}
-	seen := map[string]bool{}
-	for _, dir := range d.opts.SearchDirs {
-		if dir == "" || seen[dir] {
-			continue
+	for _, p := range d.opts.places() {
+		if p.exact {
+			out = append(out, map[string]any{"dir": p.dir, "exact": true})
+		} else {
+			out = append(out, map[string]any{"dir": p.dir})
 		}
-		seen[dir] = true
-		out = append(out, map[string]any{"dir": dir})
+	}
+	return out
+}
+
+// withoutVar returns env without the variable name.
+func withoutVar(env []string, name string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !strings.EqualFold(k, name) {
+			out = append(out, kv)
+		}
 	}
 	return out
 }

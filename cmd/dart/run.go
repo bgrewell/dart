@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bgrewell/dart/internal/artifacts"
+	"github.com/bgrewell/dart/internal/browser"
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/engine/actions"
 	"github.com/bgrewell/dart/internal/environment"
@@ -88,6 +89,9 @@ type runEnv struct {
 	// buildEnv constructs an environment's nodes and platforms; nil means
 	// environment.Build. For tests.
 	buildEnv environment.Builder
+	// managedDir is the directory dart browser install fills by default;
+	// nil means there is none, as in tests.
+	managedDir func() string
 }
 
 // runRun implements dart run.
@@ -95,13 +99,14 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	return runProcedure(ctx, args, stdout, stderr, runEnv{
-		lookupEnv: os.LookupEnv,
-		environ:   os.Environ,
-		nodes:     map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
-		isTTY:     isTerminal(stdout),
-		stdin:     os.Stdin,
-		stdinTTY:  isTerminal(os.Stdin),
-		user:      manual.CurrentUser,
+		lookupEnv:  os.LookupEnv,
+		environ:    os.Environ,
+		nodes:      map[string]ifaces.Node{actions.LocalTarget: nodetypes.NewLocalNode(actions.LocalTarget, nil, ".")},
+		isTTY:      isTerminal(stdout),
+		stdin:      os.Stdin,
+		stdinTTY:   isTerminal(os.Stdin),
+		user:       manual.CurrentUser,
+		managedDir: browser.DefaultManagedDir,
 	})
 }
 
