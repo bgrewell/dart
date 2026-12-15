@@ -347,15 +347,24 @@ const DefaultSession = "http"
 // SessionTypeHTTP is the type of an HTTP session.
 const SessionTypeHTTP = "http"
 
+// DefaultBrowserSession is the name of the browser session every
+// procedure has without declaring it: the one a browser action or
+// assertion uses when it names none.
+const DefaultBrowserSession = "browser"
+
+// SessionTypeBrowser is the type of a browser session.
+const SessionTypeBrowser = "browser"
+
+// DefaultSessions maps the name of each session a procedure has without
+// declaring it to its type.
+var DefaultSessions = map[string]string{DefaultSession: SessionTypeHTTP, DefaultBrowserSession: SessionTypeBrowser}
+
+// defaultSessionLabel is how messages name each default session.
+var defaultSessionLabel = map[string]string{SessionTypeHTTP: "HTTP", SessionTypeBrowser: "browser"}
+
 // SessionParam is the parameter an action takes to name the session it
 // runs in.
 const SessionParam = "session"
-
-// laterSessionTypes are session types that arrive in a later release,
-// with why they cannot be used yet.
-var laterSessionTypes = map[string]string{
-	"browser": "the browser session type arrives in a later Phase 2 PR, with the browser actions",
-}
 
 // Decide lists the outcomes that can occur at a step.
 type Decide struct {

@@ -1,5 +1,6 @@
 // Package actions provides the engine's built-in action types: cli.exec,
-// which runs a command on a node, and http.request.
+// which runs a command on a node, http.request, and the browser actions,
+// with the session types they run in and the browser's live assertions.
 package actions
 
 import (
@@ -33,6 +34,9 @@ type Options struct {
 	Confirmer manual.Confirmer
 	// Now, when set, is the clock confirmations are timed by, for tests.
 	Now func() time.Time
+	// Browser is the run's browser helper; nil where no browser can run,
+	// as in dart validate, where opening a browser session fails.
+	Browser BrowserDriver
 }
 
 // Register adds the built-in actions to reg.
@@ -55,5 +59,26 @@ func Register(reg *engine.Registry, opts Options) error {
 			return err
 		}
 	}
-	return reg.AddSessionKind(httpSessionKind(opts.Transport))
+	if err := reg.AddSessionKind(httpSessionKind(opts.Transport)); err != nil {
+		return err
+	}
+	return registerBrowser(reg, opts.Browser)
+}
+
+// registerBrowser adds the browser session type, actions and assertions.
+func registerBrowser(reg *engine.Registry, d BrowserDriver) error {
+	if err := reg.AddSessionKind(browserSessionKind(d)); err != nil {
+		return err
+	}
+	for _, a := range browserActions(d) {
+		if err := reg.AddAction(a); err != nil {
+			return err
+		}
+	}
+	for _, a := range browserAssertions(d) {
+		if err := reg.AddAssertion(a); err != nil {
+			return err
+		}
+	}
+	return nil
 }

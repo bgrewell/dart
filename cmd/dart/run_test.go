@@ -100,7 +100,7 @@ steps:
 	invalid := writeFile(t, dir, "invalid.yaml", procHead+`steps:
   - id: one
     title: One
-    action: { type: browser.click }
+    action: { type: grpc.call }
 `)
 	sub := filepath.Join(dir, "sub")
 	require.NoError(t, os.Mkdir(sub, 0o700))
@@ -127,7 +127,7 @@ steps:
 			stdout: []string{"✓ cli.exit_code (implicit, exit code 0)\n"}},
 		{name: "verbose shows output", args: []string{failing, "-v"}, code: 1, stdout: []string{"stdout:", "ran: echo one", "stderr:", "err: echo one"}},
 		{name: "an invalid definition", args: []string{invalid}, code: 2,
-			stdout: []string{"invalid.yaml:8:21: error: action type browser.click is not available in this build", "the procedure is not valid; nothing ran"}},
+			stdout: []string{"invalid.yaml:8:21: error: action type grpc.call is not available in this build", "the procedure is not valid; nothing ran"}},
 		{name: "by id, ignoring other files", args: []string{"demo.byid", "--path", sub}, code: 0, stdout: []string{"✓ a  A"}},
 		{name: "an unknown id", args: []string{"nope", "--path", sub}, code: 2, stderr: `no procedure with id "nope"`},
 		{name: "a missing file", args: []string{"nope.yaml"}, code: 2, stderr: "nope.yaml: no such file"},

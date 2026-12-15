@@ -11,11 +11,12 @@ import (
 // and the JSON document the action produced, if any, which assertions and
 // step outputs query with JSONPath.
 type Observation struct {
-	// Kind names the record: "cli", "http" or "script".
-	Kind   string        `json:"kind"`
-	CLI    *CLIRecord    `json:"cli,omitempty"`
-	HTTP   *HTTPRecord   `json:"http,omitempty"`
-	Script *ScriptRecord `json:"script,omitempty"`
+	// Kind names the record: "cli", "http", "script" or "browser".
+	Kind    string         `json:"kind"`
+	CLI     *CLIRecord     `json:"cli,omitempty"`
+	HTTP    *HTTPRecord    `json:"http,omitempty"`
+	Script  *ScriptRecord  `json:"script,omitempty"`
+	Browser *BrowserRecord `json:"browser,omitempty"`
 	// Claim is the outcome a script reported, or a manual step's answer
 	// maps to, if any: a claim the outcome's assertions must back up.
 	Claim string `json:"claimed_outcome,omitempty"`
@@ -28,6 +29,15 @@ type Observation struct {
 	// CaptureMissed, when set, says which capture.files patterns matched
 	// nothing, which fails the step's capture check.
 	CaptureMissed string `json:"-"`
+}
+
+// BrowserRecord is the page a browser action left: in which session,
+// at which URL, with which title, and how long the action took.
+type BrowserRecord struct {
+	Session    string `json:"session"`
+	URL        string `json:"url"`
+	Title      string `json:"title"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 // CLIRecord is what a command did.
@@ -225,6 +235,11 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 		c := *o.CLI
 		c.Command, c.Stdout, c.Stderr = r.String(c.Command), r.String(c.Stdout), r.String(c.Stderr)
 		out.CLI = &c
+	}
+	if o.Browser != nil {
+		b := *o.Browser
+		b.URL, b.Title = r.String(b.URL), r.String(b.Title)
+		out.Browser = &b
 	}
 	if o.HTTP != nil {
 		h := *o.HTTP

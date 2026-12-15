@@ -27,8 +27,8 @@ func TestRunValidate(t *testing.T) {
 			wantCode: exitcode.Passed,
 			wantStdout: []string{
 				`plan/deployments-create.yaml:23:5: warning: requires "system.healthy"`,
-				`plan/authentication-login.yaml:30:13: warning: unknown action type "browser.fill": this build of DART cannot run it`,
-				"valid: 5 procedures, 1 suite; 0 errors, 21 warnings",
+				`plan/manual-step.yaml:20:15: warning: unknown assertion type "ssh.reachable": this build of DART cannot run it`,
+				"valid: 5 procedures, 1 suite; 0 errors, 3 warnings",
 			},
 		},
 		{
@@ -94,10 +94,10 @@ func TestRunValidateJSON(t *testing.T) {
 	assert.Equal(t, 7, report.Procedures)
 	assert.Equal(t, 1, report.Suites)
 	assert.Equal(t, 1, report.Errors)
-	// Two unresolved requires, and the browser and ssh types the plan's
-	// examples use, which this build does not provide
-	assert.Equal(t, 21, report.Warnings)
-	require.Len(t, report.Issues, 22)
+	// Two unresolved requires, and the ssh type the plan's examples use,
+	// which this build does not provide
+	assert.Equal(t, 3, report.Warnings)
+	require.Len(t, report.Issues, 4)
 	assert.Equal(t, issueReport{
 		File:     procedureTestdata + "invalid/requires-cycle/b.yaml",
 		Line:     6,

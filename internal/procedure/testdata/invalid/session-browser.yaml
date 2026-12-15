@@ -1,10 +1,10 @@
 version: 1
 kind: procedure
 id: sessions.browser
-title: A browser session, which arrives later
+title: A session that takes the default browser session's name
 sessions:
-  ui: { type: browser }
+  browser: { type: http }
 steps:
   - id: go
     title: Go
-    action: { type: http.request, url: "http://x" }
+    action: { type: http.request, url: "http://x", session: browser }

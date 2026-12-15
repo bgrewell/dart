@@ -141,9 +141,12 @@ func (c *compiler) sessions(proc *procedure.Procedure) map[string]*PlanSession {
 		}
 		out[s.Name] = &PlanSession{Name: s.Name, Kind: k, Params: s.Params}
 	}
-	if _, declared := out[procedure.DefaultSession]; !declared && proc.Session(procedure.DefaultSession) == nil {
-		if k, ok := c.reg.LookupSessionKind(procedure.SessionTypeHTTP); ok {
-			out[procedure.DefaultSession] = &PlanSession{Name: procedure.DefaultSession, Kind: k, Params: map[string]any{}}
+	for name, typ := range procedure.DefaultSessions {
+		if _, declared := out[name]; declared || proc.Session(name) != nil {
+			continue
+		}
+		if k, ok := c.reg.LookupSessionKind(typ); ok {
+			out[name] = &PlanSession{Name: name, Kind: k, Params: map[string]any{}}
 		}
 	}
 	return out
