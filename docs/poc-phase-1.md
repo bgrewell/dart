@@ -1,5 +1,8 @@
 # Phase 1 proof of concept
 
+The [Phase 2 proof of concept](poc-phase-2.md) adds the browser to this
+workflow, in a suite of its own; this one is unchanged.
+
 The proof of concept runs the workflow of the
 [evolution plan](design/evolution-plan.md), section 20.1, against a small
 application built for the purpose, the **fixture app**. Phase 1 covers
@@ -275,5 +278,6 @@ Worth a look:
   any node type.
 - `--resume` for procedures (Phase 6), which would let a kept environment
   be reused.
-- The browser steps (Phase 2), against the fixture app's pages, and the
-  generated guide (Phase 3).
+- The browser steps (Phase 2), against the fixture app's pages: done, in
+  the [Phase 2 proof of concept](poc-phase-2.md). The generated guide is
+  Phase 3.

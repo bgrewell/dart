@@ -609,10 +609,13 @@ passing one to
 
 The `next` branch only, not a release: a versioned definition format
 with `dart validate`, `dart run` and `dart test`, run against environment
-files. Legacy suites are unchanged. See
-**[Procedures](docs/procedures.md)**, and the
-**[Phase 1 proof of concept](docs/poc-phase-1.md)** against
-[`examples/fixture-app/`](examples/fixture-app/).
+files, with steps for the command line, HTTP APIs and a real browser
+(Playwright, with screenshots). Legacy suites are unchanged. See
+**[Procedures](docs/procedures.md)**, and the proofs of concept against
+[`examples/fixture-app/`](examples/fixture-app/):
+**[Phase 1](docs/poc-phase-1.md)**, through its API, and
+**[Phase 2](docs/poc-phase-2.md)**, through the browser and the API in
+one run.
 
 ---
 
