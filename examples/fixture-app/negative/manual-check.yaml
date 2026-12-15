@@ -1,0 +1,27 @@
+# A manual step: someone confirms the new deployment in the app's UI. In
+# a non-interactive run no one can, so the step is blocked and the run is
+# incomplete (exit 4), never passed.
+version: 1
+kind: procedure
+
+id: fixture.negative.manual-check
+title: Confirm a deployment in the UI
+
+inputs:
+  name: { type: string, description: The deployment, default: campus-1 }
+
+steps:
+  - id: confirm-in-ui
+    title: Confirm the deployment in the UI
+    manual:
+      instructions: >
+        Sign in to http://{{env.nodes.app.ipv4}}:{{env.port}}/login as admin
+        and open Deployments.
+      confirm: "Is {{input.name}} listed?"
+      timeout: 5m
+      mutates: false
+      destructive: false
+    assert:
+      - type: output.equals
+        path: $.answer
+        value: "yes"

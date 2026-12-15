@@ -1,0 +1,41 @@
+# The fixture app in an Ubuntu container on LXD, in a project of its own.
+#
+#   make fixture-app
+#   dart test examples/fixture-app/poc.yaml --path examples/fixture-app \
+#     --env examples/fixture-app/env-lxd.yaml --secrets fixture-secrets.yaml
+#
+# Needs LXD on this host, and the lxc CLI: DART has no action to copy a
+# file onto a node yet, so install_command pushes the binary with lxc.
+version: 1
+kind: environment
+
+id: fixture.lxd
+title: The fixture app in an LXD container
+
+lxd:
+  project:
+    # Must match --project in install_command below
+    name: dart-fixture
+    description: DART fixture app proof of concept
+
+nodes:
+  # Named explicitly, so its commands run in this file's directory and the
+  # binary's relative path holds wherever dart is started from
+  - name: local
+    type: local
+  - name: app
+    type: lxd
+    options:
+      # ubuntu:noble, not ubuntu:24.04: LXD 6.10.1 cannot resolve the
+      # 24.04 alias in a project of its own
+      image: ubuntu:noble
+
+values:
+  port: 8088
+  listen: 0.0.0.0:8088
+  binary: /usr/local/bin/fixture-app
+  state_dir: /var/lib/fixture-app
+  install_target: local
+  # --project must match the lxd project's name above; app is the node's
+  # instance name
+  install_command: lxc file push --project dart-fixture --mode 0755 ../../bin/fixture-app app/usr/local/bin/fixture-app

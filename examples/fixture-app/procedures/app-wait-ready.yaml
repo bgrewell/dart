@@ -1,0 +1,48 @@
+# Waits for the fixture app to report it is ready. Started with
+# --ready-after, the app answers 503 until then, so this is a real wait.
+version: 1
+kind: procedure
+
+id: fixture.app.wait-ready
+title: Wait for the fixture app to be ready
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.start]
+
+inputs:
+  wait_seconds: { type: integer, description: How long each try waits, default: 20 }
+
+steps:
+  - id: wait
+    title: Poll the health endpoint until it answers 200
+    script:
+      run: scripts/wait-ready.sh
+      target: app
+      timeout: 1m
+      idempotent: true
+      mutates: false
+      destructive: false
+      retries: 2
+      retry_delay: 1s
+      inputs:
+        url: "http://127.0.0.1:{{env.port}}/api/health"
+        wait_seconds: "{{input.wait_seconds}}"
+    outputs:
+      ready_at: $.ready_at
+      attempts: $.attempts
+    assert:
+      - type: output.equals
+        path: $.status
+        value: ok
+
+  - id: health
+    title: Check health from this machine
+    action:
+      type: http.request
+      url: "http://{{env.nodes.app.ipv4}}:{{env.port}}/api/health"
+    assert:
+      - type: http.status
+        value: 200
+      - type: output.equals
+        path: $.status
+        value: ok

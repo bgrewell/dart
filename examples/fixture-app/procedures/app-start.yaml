@@ -1,0 +1,64 @@
+# Starts the fixture app on the app node, with a fresh data file. The
+# switches make its behaviour deterministic: a quota, a startup delay
+# and a fixed clock.
+version: 1
+kind: procedure
+
+id: fixture.app.start
+title: Start the fixture app
+# Runs against the app the required procedure left; dart test runs them in
+# the suite's order, and dart validate checks these exist
+requires: [fixture.app.install]
+description: >
+  Clears the app's earlier data, then starts it in the background on the
+  app node, recording its pid so it can be stopped.
+
+inputs:
+  max_deployments: { type: integer, description: The deployment quota (0 for none), default: 0 }
+  ready_after: { type: string, description: How long the app reports it is starting, default: 0s }
+  clock: { type: string, description: A fixed time for every created_at, default: "2026-12-01T09:00:00Z" }
+
+steps:
+  - id: locate
+    title: Find the app's files on the node
+    # Scripts run in a directory of their own, so they get absolute paths
+    action:
+      type: cli.exec
+      target: app
+      command: |
+        mkdir -p {{env.state_dir}}
+        printf '{"state_dir": "%s", "binary": "%s/%s"}\n' "$(cd {{env.state_dir}} && pwd)" "$(cd "$(dirname {{env.binary}})" && pwd)" "$(basename {{env.binary}})"
+    outputs:
+      state_dir: $.state_dir
+      binary: $.binary
+
+  - id: clear-data
+    title: Clear the app's earlier data
+    action:
+      type: cli.exec
+      target: app
+      command: rm -f {{env.state_dir}}/data.json {{env.state_dir}}/app.log
+
+  - id: start
+    title: Start the app in the background
+    script:
+      run: scripts/start.sh
+      target: app
+      timeout: 30s
+      idempotent: false
+      mutates: true
+      destructive: false
+      inputs:
+        binary: "{{steps.locate.outputs.binary}}"
+        state_dir: "{{steps.locate.outputs.state_dir}}"
+        listen: "{{env.listen}}"
+        max_deployments: "{{input.max_deployments}}"
+        ready_after: "{{input.ready_after}}"
+        clock: "{{input.clock}}"
+        token: "{{secret.fixture_token}}"
+    outputs:
+      pid: $.pid
+    assert:
+      - type: json.contains
+        path: $.data
+        value: "{{steps.locate.outputs.state_dir}}/data.json"

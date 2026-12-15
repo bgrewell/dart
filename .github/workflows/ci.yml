@@ -41,4 +41,37 @@ jobs:
         run: scripts/check-examples.sh bin/dart
 
       - name: Validate example procedures
-        run: bin/dart validate examples/procedures examples/environments
+        run: bin/dart validate examples/procedures examples/environments examples/fixture-app
+
+      # The Phase 1 proof of concept: the fixture app on this runner, with
+      # a token made for this run
+      - name: Build the fixture app
+        run: make fixture-app
+
+      - name: Run the proof of concept
+        run: |
+          umask 077
+          echo "fixture_token: $(openssl rand -hex 16)" > "$RUNNER_TEMP/fixture-secrets.yaml"
+          bin/dart test examples/fixture-app/poc.yaml --path examples/fixture-app \
+            --env examples/fixture-app/env-local.yaml \
+            --secrets "$RUNNER_TEMP/fixture-secrets.yaml" \
+            --artifacts-dir poc-artifacts/suite
+
+      - name: Run the proof of concept's negative checks
+        if: ${{ !cancelled() }}
+        run: examples/fixture-app/negative/check.sh bin/dart "$RUNNER_TEMP/fixture-secrets.yaml" poc-artifacts/negative
+
+      # A failed or canceled run can leave the app running
+      - name: Stop the fixture app
+        if: ${{ always() }}
+        run: |
+          pidfile=examples/fixture-app/.fixture-state/fixture-app.pid
+          if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null || true; fi
+
+      - name: Upload the proof of concept's run records
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: poc-run-records
+          path: poc-artifacts/
+          if-no-files-found: warn

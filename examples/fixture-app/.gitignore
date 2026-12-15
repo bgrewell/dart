@@ -1,0 +1,4 @@
+# The app's data, log and pid file from local runs (env-local.yaml)
+.fixture-state/
+# The secrets file the examples create
+fixture-secrets.yaml

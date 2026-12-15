@@ -1,0 +1,34 @@
+# The fixture app on this machine. Its node is named app, as in
+# env-lxd.yaml, so the procedures and the suite run unchanged on both.
+#
+#   make fixture-app
+#   dart test examples/fixture-app/poc.yaml --path examples/fixture-app \
+#     --env examples/fixture-app/env-local.yaml --secrets fixture-secrets.yaml
+#
+# Commands on a local node run in this file's directory, so the relative
+# paths below hold wherever dart is started from.
+version: 1
+kind: environment
+
+id: fixture.local
+title: The fixture app on this machine
+
+nodes:
+  # A local node: its commands run in this file's directory. (Only one
+  # local node is allowed, so this is it; the implicit local node, for
+  # DART's own working directory, is not used.)
+  - name: app
+    type: local
+    # A local node has no address to report: give the one the app
+    # listens on as a fact, for {{env.nodes.app.ipv4}}
+    facts:
+      ipv4: echo 127.0.0.1
+
+values:
+  port: 8088
+  listen: 127.0.0.1:8088
+  binary: ../../bin/fixture-app
+  state_dir: .fixture-state
+  # Nothing to install on this machine: check the binary is built
+  install_target: app
+  install_command: "test -x ../../bin/fixture-app || { echo 'no bin/fixture-app: run make fixture-app' >&2; exit 1; }"
