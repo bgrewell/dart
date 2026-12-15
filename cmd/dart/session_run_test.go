@@ -220,3 +220,34 @@ steps:
 	}
 	assert.NotContains(t, text, "relative-is-fine-here")
 }
+
+// A reference in a session's parameters that cannot resolve refuses the
+// run in pre-flight, with the other problems, before any step runs; a
+// session no step uses is not checked.
+func TestRunPreflightResolvesSessionReferences(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "pre")
+	p := writeFile(t, dir, "p.yaml", procHead+`sessions:
+  web:
+    type: http
+    base_url: "{{env.base}}"
+    headers: { X-Api-Key: "{{secret.missing_xyz}}" }
+  idle: { type: http, headers: { X-Other: "{{secret.never_used}}" } }
+steps:
+  - { id: one, title: One, action: { type: cli.exec, command: "touch `+marker+`" } }
+  - { id: two, title: Two, action: { type: http.request, session: web, url: /x } }
+`)
+	code, stdout, stderr := runCLI(t, runTestEnv(nil), p, "--env-value", "base=http://127.0.0.1:1")
+	assert.Equal(t, 2, code, stdout+stderr)
+	_, err := os.Stat(marker)
+	assert.True(t, os.IsNotExist(err), "no step ran")
+	assert.Contains(t, stderr, "secret.missing_xyz")
+	assert.Contains(t, stderr, "nothing ran")
+	assert.NotContains(t, stderr, "never_used", "an unused session is not checked")
+
+	// Reported together with the other pre-flight problems
+	code, _, stderr = runCLI(t, runTestEnv(nil), p)
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "env.base is not set")
+	assert.Contains(t, stderr, "secret.missing_xyz")
+}

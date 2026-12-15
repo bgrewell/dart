@@ -1448,8 +1448,11 @@ relative `url` in a session without a `base_url` is an error when the step
 runs. A step with no `session:` is unchanged: its `url` is used as it is.
 
 The session's parameters can use `input`, `env`, `secret` and `os`
-references, resolved when it opens; they cannot use step outputs, as a
-session is declared before any step runs. A secret in a header is
+references. Pre-flight checks that they resolve, for every session a
+step uses, so a missing secret refuses the run (exit `2`) before any
+step runs; their values are applied when the session opens, and a
+`base_url` that resolves to a relative URL is an error then. They cannot
+use step outputs, as a session is declared before any step runs. A secret in a header is
 redacted like any other. A cookie's value is never written to the record
 (see [`http.request`](#httprequest)); a cookie the application echoes in a
 response body is not redacted.
