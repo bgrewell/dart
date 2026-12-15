@@ -46,6 +46,8 @@ const (
 	Canceled Completion = "canceled"
 	// Interrupted is a run stopped by an internal error.
 	Interrupted Completion = "interrupted"
+	// Refused is a run that pre-flight stopped before any step ran.
+	Refused Completion = "refused"
 )
 
 // Build identifies the DART binary.

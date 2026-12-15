@@ -54,7 +54,8 @@ func TestNewRefusesAUsedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), nil, 0o600))
 	_, err := New(dir, Options{})
-	assert.ErrorContains(t, err, "already holds files")
+	assert.ErrorIs(t, err, ErrNotEmpty)
+	assert.ErrorContains(t, err, "artifacts dir "+dir+" is not empty")
 
 	blocker := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
@@ -136,6 +137,53 @@ func TestCapturedFiles(t *testing.T) {
 	assert.Equal(t, "s", byPath["files/s/logs/a.txt"].Step)
 	assert.Equal(t, SensitivityUnredactedBinary, byPath["files/s/b.bin"].Sensitivity)
 	assert.Equal(t, int64(len("x *** y ***")), byPath["files/s/logs/a.txt"].Size)
+}
+
+func TestCapturedFileNamesAreRedacted(t *testing.T) {
+	red := &engine.Redactor{}
+	red.Add("s3cr3t")
+	var warn bytes.Buffer
+	r, dir := newRecorder(t, red, &warn)
+	_, err := r.StepFiles("s").AddFile("dump-s3cr3t/s3cr3t.txt", strings.NewReader("x"))
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(dir, "files", "s", "dump-***", "***.txt"))
+	assert.Contains(t, warn.String(), "had a secret in its name; it is stored as files/s/dump-***/***.txt")
+	require.NoError(t, r.Finish(&engine.RunResult{Steps: []*engine.StepResult{}}, Completed, Meta{}))
+	data, err := os.ReadFile(filepath.Join(dir, artifacts.ManifestFile))
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "s3cr3t")
+	assert.Contains(t, string(data), "files/s/dump-***/***.txt")
+}
+
+func TestCopyRedacted(t *testing.T) {
+	red := &engine.Redactor{}
+	red.Add("key")
+	big := strings.Repeat("a", 3*sniffSize)
+	// A three-byte rune cut by the sniff window
+	cut := strings.Repeat("a", sniffSize-1) + "€ key"
+	tests := []struct {
+		name      string
+		in        string
+		want      string
+		sensitive string
+	}{
+		{name: "short text", in: "a key", want: "a ***", sensitive: SensitivityRedacted},
+		{name: "long text", in: big + "key", want: big + "***", sensitive: SensitivityRedacted},
+		{name: "a rune across the sniff window", in: cut, want: strings.Repeat("a", sniffSize-1) + "€ ***", sensitive: SensitivityRedacted},
+		{name: "binary at the start", in: "\x00key", want: "\x00key", sensitive: SensitivityUnredactedBinary},
+		{name: "binary after the sniff window", in: big + "\x00key", want: big + "\x00key", sensitive: SensitivityUnredactedBinary},
+		{name: "invalid UTF-8", in: "\xff\xfekey", want: "\xff\xfekey", sensitive: SensitivityUnredactedBinary},
+		{name: "empty", in: "", want: "", sensitive: SensitivityRedacted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			sensitivity, _, err := copyRedacted(&out, strings.NewReader(tt.in), red)
+			require.NoError(t, err)
+			assert.Equal(t, tt.sensitive, sensitivity)
+			assert.Equal(t, tt.want, out.String())
+		})
+	}
 }
 
 func TestBinaryFilesWarnOnlyWhenThereAreSecrets(t *testing.T) {

@@ -5,6 +5,7 @@
 package runrecord
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -29,12 +30,12 @@ const (
 	FilesDir       = "files"
 )
 
+// ErrNotEmpty is returned by New for a run directory that already holds
+// files.
+var ErrNotEmpty = errors.New("refusing to reuse a run directory")
+
 // EventSchemaVersion is the version of the events.jsonl line format.
 const EventSchemaVersion = 1
-
-// maxCaptured is the largest captured file the record takes: text files
-// are read whole to be redacted.
-const maxCaptured = 256 << 20
 
 // Sensitivity values for captured files.
 const (
@@ -105,7 +106,7 @@ func New(dir string, opts Options) (*Recorder, error) {
 		return nil, fmt.Errorf("cannot read the run directory: %w", err)
 	}
 	if len(entries) > 0 {
-		return nil, fmt.Errorf("the run directory %s already holds files; give an empty or new one", dir)
+		return nil, fmt.Errorf("%w: artifacts dir %s is not empty", ErrNotEmpty, dir)
 	}
 	events, err := os.OpenFile(filepath.Join(dir, EventsFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o644)
 	if err != nil {
@@ -212,26 +213,20 @@ type stepSink struct {
 	step string
 }
 
-// AddFile stores a captured file as files/<step>/<rel>. Text is
-// redacted as it is stored; a binary file cannot be, so it is stored as
-// it is, marked in the manifest, and warned about when the run has
-// secrets.
+// AddFile stores a captured file as files/<step>/<rel>. A secret in the
+// name is replaced as anywhere else, with a warning. Text is redacted as
+// it is stored, which reads it whole; a binary file cannot be redacted,
+// so it is copied as it is, whatever its size, marked in the manifest,
+// and warned about when the run has secrets.
 func (s *stepSink) AddFile(rel string, src io.Reader) (string, error) {
+	red := s.r.opts.Redactor
 	clean, err := artifacts.CleanRel(rel)
 	if err != nil {
 		return "", err
 	}
-	data, err := io.ReadAll(io.LimitReader(src, maxCaptured+1))
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", rel, err)
-	}
-	if len(data) > maxCaptured {
-		return "", fmt.Errorf("%s is larger than %d MiB, the most a run record takes", rel, maxCaptured>>20)
-	}
-	sensitivity := SensitivityUnredactedBinary
-	if isText(data) {
-		data = []byte(s.r.opts.Redactor.String(string(data)))
-		sensitivity = SensitivityRedacted
+	if named := red.String(clean); named != clean {
+		clean = named
+		s.r.warnf("warning: a file captured by step %s had a secret in its name; it is stored as files/%s/%s", s.step, s.step, clean)
 	}
 	recPath := FilesDir + "/" + s.step + "/" + clean
 	dest := filepath.Join(s.r.dir, filepath.FromSlash(recPath))
@@ -245,19 +240,65 @@ func (s *stepSink) AddFile(rel string, src io.Reader) (string, error) {
 		}
 		return "", err
 	}
-	_, writeErr := f.Write(data)
+	sensitivity, head, writeErr := copyRedacted(f, src, red)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
 		_ = os.Remove(dest) // a partial file is worse than none; the write error is reported
-		return "", fmt.Errorf("writing %s: %w", recPath, err)
+		return "", fmt.Errorf("storing %s: %w", recPath, err)
 	}
 	s.r.mu.Lock()
-	s.r.files[recPath] = fileInfo{kind: artifacts.KindFile, source: artifacts.SourceExecute, step: s.step, sensitivity: sensitivity, mediaType: mediaType(recPath, data)}
+	s.r.files[recPath] = fileInfo{kind: artifacts.KindFile, source: artifacts.SourceExecute, step: s.step, sensitivity: sensitivity, mediaType: mediaType(recPath, head)}
 	s.r.stepFiles[s.step] = append(s.r.stepFiles[s.step], recPath)
 	s.r.mu.Unlock()
-	if sensitivity == SensitivityUnredactedBinary && s.r.opts.Redactor.Len() > 0 {
-		_, _ = fmt.Fprintf(s.r.opts.Warn, "warning: %s is binary, so any secrets in it were not redacted\n", recPath) // best effort: a warning has nowhere else to go
+	if sensitivity == SensitivityUnredactedBinary && red.Len() > 0 {
+		s.r.warnf("warning: %s is binary, so any secrets in it were not redacted", recPath)
 	}
 	return dest, nil
+}
+
+// sniffSize is how much of a captured file decides whether it is text.
+const sniffSize = 8 << 10
+
+// copyRedacted copies src to w: redacted when it is text, as it is
+// otherwise. It returns the file's sensitivity and its first bytes.
+func copyRedacted(w io.Writer, src io.Reader, red *engine.Redactor) (string, []byte, error) {
+	br := bufio.NewReaderSize(src, sniffSize)
+	head, err := br.Peek(sniffSize)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+		return "", nil, err
+	}
+	head = append([]byte(nil), head...)
+	if !looksText(head, len(head) < sniffSize) {
+		_, err := io.Copy(w, br)
+		return SensitivityUnredactedBinary, head, err
+	}
+	data, err := io.ReadAll(br)
+	if err != nil {
+		return "", head, err
+	}
+	if !isText(data) {
+		_, err := w.Write(data)
+		return SensitivityUnredactedBinary, head, err
+	}
+	_, err = io.WriteString(w, red.String(string(data)))
+	return SensitivityRedacted, head, err
+}
+
+// looksText reports whether a file's first bytes are text; a rune cut at
+// the end of an incomplete read does not count against it.
+func looksText(head []byte, whole bool) bool {
+	if bytes.IndexByte(head, 0) >= 0 {
+		return false
+	}
+	if !whole {
+		for i := 0; i < utf8.UTFMax && len(head) > 0 && !utf8.Valid(head); i++ {
+			head = head[:len(head)-1]
+		}
+	}
+	return utf8.Valid(head)
+}
+
+func (r *Recorder) warnf(format string, args ...any) {
+	_, _ = fmt.Fprintf(r.opts.Warn, format+"\n", args...) // best effort: a warning has nowhere else to go
 }
 
 // isText reports whether data is UTF-8 text without NUL bytes, which

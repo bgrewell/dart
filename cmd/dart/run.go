@@ -159,7 +159,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err != nil {
 		return usageErr("%v", err)
 	}
-	doc, issues, err := findProcedure(f.target, f.path, reg)
+	doc, contributors, issues, err := findProcedure(f.target, f.path, reg)
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -170,8 +170,24 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return exitcode.Usage
 	}
 
-	// Everything that stops a run before it starts is reported together
+	// The run record exists before pre-flight, so a refused run is
+	// recorded too
+	runID := engine.NewRunID(time.Now())
+	dir := f.artifactsDir
+	if dir == "" {
+		dir = filepath.Join(artifacts.RootDir, runID)
+	}
 	redactor := &engine.Redactor{}
+	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Procedure: doc.Procedure.ID, Redactor: redactor, Warn: stderr})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran\n", strings.TrimPrefix(err.Error(), runrecord.ErrNotEmpty.Error()+": "))
+		if errors.Is(err, runrecord.ErrNotEmpty) {
+			return exitcode.Usage
+		}
+		return exitcode.Infrastructure
+	}
+
+	// Everything that stops a run before it starts is reported together
 	inputs, inputErr := engine.BindInputs(doc.Procedure, f.inputs.values, redactor)
 	secrets := &engine.Secrets{LookupEnv: env.lookupEnv}
 	var secretsErr error
@@ -181,23 +197,8 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		}
 	}
 	resolver := &engine.Resolver{Inputs: inputs, Env: f.env.values, Secrets: secrets, LookupOS: env.lookupEnv, Redactor: redactor}
-	if err := errors.Join(inputErr, secretsErr, engine.Preflight(doc.Procedure, reg, resolver)); err != nil {
-		return usageErr("%s\nnothing ran", redactor.String(strings.ReplaceAll(err.Error(), "\n", "\ndart run: ")))
-	}
-
-	runID := engine.NewRunID(time.Now())
-	dir := f.artifactsDir
-	if dir == "" {
-		dir = filepath.Join(artifacts.RootDir, runID)
-	}
-	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Procedure: doc.Procedure.ID, Redactor: redactor, Warn: stderr})
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "dart run: %v\nnothing ran\n", err)
-		return exitcode.Infrastructure
-	}
 	meta := runrecord.Meta{
 		Build:     runrecord.Build{Version: version, Commit: rev, BuildDate: date},
-		Inputs:    inputs,
 		EnvValues: f.env.values,
 	}
 	for _, in := range doc.Procedure.Inputs {
@@ -205,20 +206,58 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 			meta.SecretInputs = append(meta.SecretInputs, in.Name)
 		}
 	}
-	return runRecorded(ctx, runSetup{flags: f, doc: doc, plan: plan, resolver: resolver, redactor: redactor, rec: rec, meta: meta, runID: runID}, stdout, stderr, env)
+	setup := runSetup{flags: f, doc: doc, contributors: contributors, plan: plan, resolver: resolver, redactor: redactor, rec: rec, meta: meta, runID: runID}
+	if err := errors.Join(inputErr, secretsErr, engine.Preflight(doc.Procedure, reg, resolver)); err != nil {
+		msg := redactor.String(err.Error())
+		_, _ = fmt.Fprintf(stderr, "dart run: %s\nnothing ran; the refused run is recorded in %s\n", strings.ReplaceAll(msg, "\n", "\ndart run: "), dir)
+		if err := recordRefused(setup, msg); err != nil {
+			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", redactor.String(err.Error()))
+		}
+		return exitcode.Usage
+	}
+	return runRecorded(ctx, setup, stdout, stderr, env)
+}
+
+// recordRefused finishes the record of a run pre-flight refused: no step
+// ran, so every step is skipped, and the result's error is pre-flight's
+// report.
+func recordRefused(s runSetup, msg string) error {
+	now := time.Now()
+	result := &engine.RunResult{RunID: s.runID, Procedure: s.doc.Procedure.ID, Title: s.doc.Procedure.Title,
+		Status: engine.RunError, Error: msg, Started: now, Ended: now, Inputs: map[string]any{}, Steps: []*engine.StepResult{}}
+	for k, v := range s.resolver.Inputs {
+		result.Inputs[k] = s.redactor.Value(v)
+	}
+	for _, ps := range s.plan.Steps {
+		result.Steps = append(result.Steps, &engine.StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: engine.StepSkipped})
+	}
+	errs := []error{}
+	for _, d := range s.contributors {
+		errs = append(errs, s.rec.AddDefinition(d))
+	}
+	s.rec.Event(engine.Event{Type: engine.EventRunStarted, Status: "running"})
+	d := int64(0)
+	s.rec.Event(engine.Event{Type: engine.EventRunFinished, Status: string(result.Status), DurationMS: &d, Message: msg})
+	s.meta.Inputs = result.Inputs
+	s.meta.Secrets = s.resolver.SecretNames()
+	errs = append(errs, s.rec.Finish(result, runrecord.Refused, s.meta))
+	return errors.Join(errs...)
 }
 
 // runSetup is a run ready to start: validated, pre-flighted, and with its
 // record created.
 type runSetup struct {
-	flags    *runFlags
-	doc      *procedure.Document
-	plan     *engine.Plan
-	resolver *engine.Resolver
-	redactor *engine.Redactor
-	rec      *runrecord.Recorder
-	meta     runrecord.Meta
-	runID    string
+	flags *runFlags
+	doc   *procedure.Document
+	// contributors are the definition files the run uses: the
+	// procedure's, and those of the procedures it requires
+	contributors []*procedure.Document
+	plan         *engine.Plan
+	resolver     *engine.Resolver
+	redactor     *engine.Redactor
+	rec          *runrecord.Recorder
+	meta         runrecord.Meta
+	runID        string
 }
 
 // runRecorded runs the plan and finishes its record, whatever happens:
@@ -258,8 +297,10 @@ func runRecorded(ctx context.Context, s runSetup, stdout, stderr io.Writer, env 
 		code = exitcode.Infrastructure
 	}()
 
-	if err := rec.AddDefinition(s.doc); err != nil {
-		_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
+	for _, d := range s.contributors {
+		if err := rec.AddDefinition(d); err != nil {
+			_, _ = fmt.Fprintf(stderr, "dart run: the run record is incomplete: %v\n", err)
+		}
 	}
 	opts := []engine.ExecutorOption{
 		engine.WithRunID(s.runID),
@@ -327,35 +368,67 @@ func runExitCode(s engine.RunStatus) int {
 
 // findProcedure loads the procedure target names: a file, or an id under
 // dir. Only the issues in the procedure's own file are returned, so a
-// broken file elsewhere under dir does not stop the run.
-func findProcedure(target, dir string, reg *engine.Registry) (*procedure.Document, procedure.Issues, error) {
-	if info, err := os.Stat(target); err == nil && !info.IsDir() {
-		set, issues := procedure.Check([]string{target}, procedure.WithCatalog(reg))
+// broken file elsewhere under dir does not stop the run. contributors
+// are the files the run uses: the procedure's, then those of the loaded
+// procedures its requires: name, transitively.
+func findProcedure(target, dir string, reg *engine.Registry) (doc *procedure.Document, contributors []*procedure.Document, issues procedure.Issues, err error) {
+	var set *procedure.Set
+	if info, statErr := os.Stat(target); statErr == nil && !info.IsDir() {
+		set, issues = procedure.Check([]string{target}, procedure.WithCatalog(reg))
 		if len(set.Documents) == 0 {
 			if issues.HasErrors() {
-				return &procedure.Document{Path: target}, issues, nil
+				return &procedure.Document{Path: target}, nil, issues, nil
 			}
-			return nil, nil, fmt.Errorf("%s holds no procedure", target)
+			return nil, nil, nil, fmt.Errorf("%s holds no procedure", target)
 		}
-		return set.Documents[0], issues, nil
+		doc = set.Documents[0]
+	} else {
+		if strings.HasSuffix(target, ".yaml") || strings.HasSuffix(target, ".yml") {
+			return nil, nil, nil, fmt.Errorf("%s: no such file", target)
+		}
+		var all procedure.Issues
+		set, all = procedure.Check([]string{dir}, procedure.WithCatalog(reg))
+		for _, d := range set.Documents {
+			if d.ID() == target {
+				doc = d
+				break
+			}
+		}
+		if doc == nil {
+			return nil, nil, nil, fmt.Errorf("no procedure with id %q under %s (pass a file, or --path the directory that holds it)", target, dir)
+		}
+		for _, i := range all {
+			if i.File == doc.Path {
+				issues = append(issues, i)
+			}
+		}
 	}
-	if strings.HasSuffix(target, ".yaml") || strings.HasSuffix(target, ".yml") {
-		return nil, nil, fmt.Errorf("%s: no such file", target)
-	}
-	set, issues := procedure.Check([]string{dir}, procedure.WithCatalog(reg))
+	return doc, requiredDocuments(set, doc), issues, nil
+}
+
+// requiredDocuments returns doc and the documents of the procedures it
+// requires, transitively, each once.
+func requiredDocuments(set *procedure.Set, doc *procedure.Document) []*procedure.Document {
+	byID := map[string]*procedure.Document{}
 	for _, d := range set.Documents {
-		if d.ID() != target {
+		if d.Procedure != nil {
+			byID[d.ID()] = d
+		}
+	}
+	out := []*procedure.Document{doc}
+	seen := map[*procedure.Document]bool{doc: true}
+	for i := 0; i < len(out); i++ {
+		if out[i].Procedure == nil {
 			continue
 		}
-		var own procedure.Issues
-		for _, i := range issues {
-			if i.File == d.Path {
-				own = append(own, i)
+		for _, r := range out[i].Procedure.Requires {
+			if d := byID[r.Value]; d != nil && !seen[d] {
+				seen[d] = true
+				out = append(out, d)
 			}
 		}
-		return d, own, nil
 	}
-	return nil, nil, fmt.Errorf("no procedure with id %q under %s (pass a file, or --path the directory that holds it)", target, dir)
+	return out
 }
 
 // reportDefinitionErrors prints definition problems as dart validate does.

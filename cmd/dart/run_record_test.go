@@ -90,12 +90,18 @@ func TestRunNeedsItsRecord(t *testing.T) {
 	used := filepath.Join(dir, "used")
 	require.NoError(t, os.MkdirAll(used, 0o755))
 	writeFile(t, used, "old.txt", "")
-	for _, d := range []string{filepath.Join(blocker, "run"), used} {
-		code, stdout, stderr := runCLI(t, runTestEnv(nil), p, "--artifacts-dir", d)
-		assert.Equal(t, 5, code)
-		assert.NotContains(t, stdout, "first-ran")
-		assert.Contains(t, stderr, "nothing ran")
-	}
+	code, stdout, stderr := runCLI(t, runTestEnv(nil), p, "--artifacts-dir", filepath.Join(blocker, "run"))
+	assert.Equal(t, 5, code, "a directory that cannot be created")
+	assert.NotContains(t, stdout, "first-ran")
+	assert.Contains(t, stderr, "nothing ran")
+
+	code, stdout, stderr = runCLI(t, runTestEnv(nil), p, "--artifacts-dir", used)
+	assert.Equal(t, 2, code, "a directory that is not empty")
+	assert.NotContains(t, stdout, "first-ran")
+	assert.Contains(t, stderr, "dart run: artifacts dir "+used+" is not empty\nnothing ran")
+	entries, err := os.ReadDir(used)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "nothing is written to it")
 }
 
 // blockingNode blocks every command until released, saying when the
@@ -253,8 +259,8 @@ steps:
     title: A command with secrets
     action:
       type: cli.exec
-      command: 'printf "%s\n%s\n" "$T" "$P" > "$DART_ARTIFACTS_DIR/leak.txt"; echo "{\"t\": \"$T\"}"'
-      env: { T: "{{secret.api_token}}", P: "{{input.password}}" }
+      command: 'printf "%s\n%s\n" "$T" "$P" > "$DART_ARTIFACTS_DIR/leak.txt"; echo x > "$DART_ARTIFACTS_DIR/$T_SAFE.txt"; echo "{\"t\": \"$T\"}"'
+      env: { T: "{{secret.api_token}}", P: "{{input.password}}", T_SAFE: "{{secret.file_token}}" }
     outputs: { t: $.t }
   - id: call
     title: A request with secrets
@@ -267,7 +273,9 @@ steps:
     assert:
       - { type: json.contains, path: $.auth, value: "no {{secret.api_token}}" }
 `)
-	env := localEnv(map[string]string{"DART_SECRET_API_TOKEN": token})
+	// A secret that can name a file, so the sweep covers file names
+	const fileToken = "fileS3CRETname"
+	env := localEnv(map[string]string{"DART_SECRET_API_TOKEN": token, "DART_SECRET_FILE_TOKEN": fileToken})
 	run := filepath.Join(dir, "rec")
 	code, stdout, stderr := runCLI(t, env, p, "--input", "password="+pw, "--env-value", "base="+srv.URL, "--artifacts-dir", run, "-v")
 	require.Equal(t, 1, code, stdout+stderr)
@@ -275,15 +283,22 @@ steps:
 	assert.FileExists(t, filepath.Join(run, "files", "cmd", "leak.txt"))
 
 	var forms []string
-	for _, s := range []string{token, pw} {
+	assert.FileExists(t, filepath.Join(run, "files", "cmd", "***.txt"))
+	for _, s := range []string{token, pw, fileToken} {
 		forms = append(forms, s, url.QueryEscape(s), url.PathEscape(s), strings.Trim(jsonString(s), `"`))
 		b, _ := json.Marshal(s)
 		forms = append(forms, strings.Trim(string(b), `"`))
 	}
 	files := 0
 	require.NoError(t, filepath.WalkDir(run, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		for _, f := range forms {
+			assert.NotContains(t, path, f, "a path holds a form of a secret")
+		}
+		if d.IsDir() {
+			return nil
 		}
 		files++
 		data, err := os.ReadFile(path)
@@ -306,4 +321,201 @@ func jsonString(s string) string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return strings.TrimSpace(b.String())
+}
+
+// A run that pre-flight refuses leaves a full record, marked refused.
+// Usage errors and invalid definitions leave none.
+func TestRefusedRunsAreRecorded(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "p.yaml", procHead+`steps:
+  - { id: a, title: A, action: { type: cli.exec, command: "echo first-ran {{env.base}} {{secret.tok}}" } }
+  - { id: b, title: B, action: { type: cli.exec, command: "echo b" } }
+`)
+	run := filepath.Join(dir, "rec")
+	env := runTestEnv(map[string]string{"DART_SECRET_TOK": "tok-S3CRET"})
+	code, stdout, stderr := runCLI(t, env, p, "--artifacts-dir", run)
+	assert.Equal(t, 2, code)
+	assert.NotContains(t, stdout, "first-ran")
+	assert.Contains(t, stderr, "nothing ran; the refused run is recorded in "+run)
+	m, res := checkRecord(t, run)
+	assert.Equal(t, runrecord.Refused, m.Completion)
+	assert.Equal(t, "error", m.Status)
+	assert.Equal(t, engine.RunError, res.Status)
+	assert.Contains(t, res.Error, "env.base is not set")
+	assert.Equal(t, []string{"tok"}, m.Secrets)
+	require.Len(t, res.Steps, 2)
+	for _, s := range res.Steps {
+		assert.Equal(t, engine.StepSkipped, s.Status)
+	}
+	assert.FileExists(t, filepath.Join(run, "definitions", "p.yaml"))
+	junit, err := os.ReadFile(filepath.Join(run, "junit.xml"))
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(junit), "<skipped"))
+	events := readEvents(t, run)
+	require.Len(t, events, 2)
+	assert.Equal(t, "run.started", events[0]["type"])
+	assert.Equal(t, "run.finished", events[1]["type"])
+	assertNoSecret(t, run, "tok-S3CRET")
+
+	for name, args := range map[string][]string{
+		"a usage error":         {p, "--input", "noequals"},
+		"an invalid definition": {writeFile(t, dir, "bad.yaml", procHead+"steps: []\n")},
+	} {
+		none := filepath.Join(dir, "none-"+strings.ReplaceAll(name, " ", "-"))
+		code, _, _ := runCLI(t, env, append(args, "--artifacts-dir", none)...)
+		assert.Equal(t, 2, code, name)
+		assert.NoDirExists(t, none, name)
+	}
+}
+
+// definitions/ holds the procedure and the procedures it requires, not
+// everything --path loaded.
+func TestRecordedDefinitions(t *testing.T) {
+	dir := t.TempDir()
+	proc := func(id, extra string) string {
+		return "version: 1\nkind: procedure\nid: " + id + "\ntitle: T\n" + extra + "steps:\n  - { id: a, title: A, action: { type: cli.exec, command: \"true\" } }\n"
+	}
+	writeFile(t, dir, "main.yaml", proc("main", "requires: [base]\n"))
+	writeFile(t, dir, "base.yaml", proc("base", "requires: [root]\n"))
+	writeFile(t, dir, "root.yaml", proc("root", ""))
+	writeFile(t, dir, "other.yaml", proc("other", ""))
+	run := filepath.Join(t.TempDir(), "rec")
+	code, stdout, stderr := runCLI(t, runTestEnv(nil), "main", "--path", dir, "--artifacts-dir", run)
+	require.Equal(t, 0, code, stdout+stderr)
+	m, _ := checkRecord(t, run)
+	var ids []string
+	for _, d := range m.Definitions {
+		ids = append(ids, d.ID)
+		assert.FileExists(t, filepath.Join(run, "definitions", filepath.FromSlash(d.Path)))
+	}
+	assert.Equal(t, []string{"main", "base", "root"}, ids)
+}
+
+// The checks dart-tester's kit makes of every record.
+func TestRecordConsistency(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "p.yaml", procHead+`steps:
+  - id: a
+    title: A
+    action: { type: cli.exec, command: 'echo x > "$DART_ARTIFACTS_DIR/a.txt"; echo hello' }
+    assert: [{ type: cli.contains, value: hello }, { type: cli.exit_code, value: 0 }]
+  - id: b
+    title: B
+    action: { type: cli.exec, command: 'mkdir -p "$DART_ARTIFACTS_DIR/d" && echo y > "$DART_ARTIFACTS_DIR/d/b.txt"; echo bye' }
+    assert: [{ type: cli.contains, value: nope }]
+`)
+	run := filepath.Join(dir, "rec")
+	code, stdout, _ := runCLI(t, localEnv(nil), p, "--artifacts-dir", run, "--format", "json")
+	require.Equal(t, 1, code)
+	m, _ := checkRecord(t, run)
+
+	// results.json is the --format json output
+	results, err := os.ReadFile(filepath.Join(run, "results.json"))
+	require.NoError(t, err)
+	assert.JSONEq(t, stdout, string(results))
+
+	// files/ is exactly the manifest's files under it, and nothing is
+	// left behind but the manifest
+	var onDisk, listed []string
+	require.NoError(t, filepath.WalkDir(run, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(run, path)
+		assert.False(t, strings.HasPrefix(d.Name(), "."), "a temporary file is left: %s", rel)
+		if rel != "manifest.json" {
+			onDisk = append(onDisk, filepath.ToSlash(rel))
+		}
+		return nil
+	}))
+	for _, f := range m.Files {
+		listed = append(listed, f.Path)
+	}
+	assert.ElementsMatch(t, onDisk, listed)
+	assert.Contains(t, listed, "files/b/d/b.txt")
+
+	// One assertion.completed event per assertion in results.json
+	var res engine.RunResult
+	require.NoError(t, json.Unmarshal(results, &res))
+	assertions := 0
+	for _, s := range res.Steps {
+		assertions += len(s.Assertions)
+	}
+	events := 0
+	for _, e := range readEvents(t, run) {
+		if e["type"] == "assertion.completed" {
+			events++
+		}
+	}
+	assert.Equal(t, 4, assertions, "three, and b's implicit exit code")
+	assert.Equal(t, assertions, events)
+}
+
+// events.jsonl is written as each event happens, so it can be read while
+// the run is going.
+func TestEventsAreWrittenAsTheRunGoes(t *testing.T) {
+	dir := t.TempDir()
+	p := writeFile(t, dir, "p.yaml", procHead+`steps:
+  - { id: a, title: A, action: { type: cli.exec, command: "echo a" } }
+  - { id: b, title: B, action: { type: cli.exec, command: "sleep" } }
+`)
+	node := blockingNode{started: make(chan struct{}, 1), release: make(chan struct{})}
+	env := runTestEnv(nil)
+	env.nodes = map[string]ifaces.Node{actions.LocalTarget: stepOneNode{node}}
+	run := filepath.Join(dir, "rec")
+	done := make(chan int)
+	go func() {
+		code := runProcedure(context.Background(), []string{p, "--artifacts-dir", run}, io.Discard, io.Discard, env)
+		done <- code
+	}()
+	<-node.started
+	var types []string
+	for _, e := range readEvents(t, run) {
+		types = append(types, e["type"].(string))
+	}
+	assert.Equal(t, []string{"run.started", "step.started", "action.completed", "assertion.completed", "step.finished", "step.started"}, types)
+	close(node.release)
+	assert.Equal(t, 0, <-done)
+}
+
+// stepOneNode runs echo commands at once and blocks on the rest.
+type stepOneNode struct{ blockingNode }
+
+func (s stepOneNode) Execute(cmd string, opts ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+	if strings.Contains(cmd, "echo") {
+		return echoNode{}.Execute(cmd)
+	}
+	return s.blockingNode.Execute(cmd, opts...)
+}
+
+func readEvents(t *testing.T, run string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(run, "events.jsonl"))
+	require.NoError(t, err)
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var m map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &m), line)
+		out = append(out, m)
+	}
+	return out
+}
+
+// assertNoSecret checks that no file in the run directory holds secret,
+// in its contents or its name.
+func assertNoSecret(t *testing.T, run, secret string) {
+	t.Helper()
+	require.NoError(t, filepath.WalkDir(run, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		assert.NotContains(t, path, secret)
+		if d.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), secret, path)
+		return nil
+	}))
 }

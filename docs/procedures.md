@@ -71,7 +71,7 @@ dart run login.yaml --format json               # the result as JSON
 | `--env-value name=value` | The value of `{{env.name}}`; repeatable. Environment files take over in a later release. |
 | `--secrets file` | A YAML file of `name: value` secrets for `{{secret.name}}`. |
 | `--path dir` | Where to look for a procedure given by id (default `.`). |
-| `--artifacts-dir dir` | The run record's directory, which must be new or empty (default `dart-artifacts/<run id>/`). See [Run record](#run-record). |
+| `--artifacts-dir dir` | The run record's directory, which must be new or empty: a directory that already holds files is refused (exit `2`). The default is `dart-artifacts/<run id>/`. See [Run record](#run-record). |
 | `--format text\|json` | Output format (default `text`). |
 | `--color auto\|always\|never` | Colour in text output (default `auto`: on a terminal, unless `NO_COLOR` is set). |
 | `-v`, `--verbose` | Show the full stdout and stderr, or response body, of a step that fails. |
@@ -83,14 +83,16 @@ What happens, in order:
 1. **Validation.** The procedure is validated as by `dart validate`, and
    its action and assertion types must exist in this build. Problems are
    printed in the `dart validate` format, and nothing runs.
-2. **Pre-flight.** The inputs are bound, every `input`, `env`, `secret`
+2. **Run record.** The run directory is created. If it cannot be, nothing
+   runs (exit `5`); if it already holds files, nothing runs (exit `2`).
+3. **Pre-flight.** The inputs are bound, every `input`, `env`, `secret`
    and `os` reference in the procedure is resolved, and every `cli.exec`
    `target` is checked, including one given by a reference such as
    `{{input.node}}`. Problems, such as a missing required input, an
    unset `env` value, a missing secret, an unreadable secrets file or a
-   target with no node, are reported all together, and nothing runs.
-3. **Run record.** The run directory is created. If it cannot be, or it
-   already holds files, nothing runs (exit `5`).
+   target with no node, are reported all together, and nothing runs
+   (exit `2`). The refused run is still recorded, with completion
+   `refused`.
 4. **Steps.** The steps run in order. The first step that fails or errors
    ends the run, and the steps after it are skipped. Everything is
    recorded in the run directory as it happens.
@@ -210,7 +212,7 @@ Encode such a secret before it goes into a URL, or send it in a header.
 |---|---|
 | `0` | Every step passed. |
 | `1` | An assertion failed. |
-| `2` | A usage error, an invalid definition, or a value that pre-flight could not resolve. Nothing ran. |
+| `2` | A usage error, an invalid definition, a run directory that is not empty, or a problem pre-flight found. Nothing ran. |
 | `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, or an output that could not be read; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
 
 ## Run record
@@ -218,8 +220,10 @@ Encode such a secret before it goes into a URL, or send it in a header.
 Every `dart run` writes a self-contained record of the run to its run
 directory, `dart-artifacts/<run id>/` unless `--artifacts-dir` names
 another. The record is written as the run goes, and is finished even
-when a step fails, the run is interrupted with Ctrl-C, or DART hits an
-internal error.
+when a step fails, the run is interrupted with Ctrl-C, DART hits an
+internal error, or pre-flight refuses the run. A usage error or an
+invalid definition stops `dart run` before there is a run, and writes
+nothing.
 
 ```text
 dart-artifacts/run-20261215T030041Z-142127/
@@ -228,7 +232,7 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── results.json         the result, as dart run --format json prints it
 ├── junit.xml            the result for CI test panels
 ├── definitions/
-│   └── examples/procedures/local-hello.yaml   the procedure as it ran
+│   └── examples/procedures/local-hello.yaml   the procedure, and those it requires
 └── files/
     └── <step id>/       files the step captured
 ```
@@ -238,9 +242,11 @@ dart-artifacts/run-20261215T030041Z-142127/
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
 and the text files steps capture, which are redacted as they are stored.
-A binary file cannot be redacted: it is stored as it is, marked
+A secret in a captured file's name is replaced with `***` too, with a
+warning. A binary file cannot be redacted: it is stored as it is, marked
 `"sensitivity": "unredacted-binary"` in the manifest, and `dart run`
-prints a warning when the run has secrets.
+prints a warning when the run has secrets. There is no size limit on
+captured files yet; text files are read whole to be redacted.
 
 ### `events.jsonl`
 
@@ -297,10 +303,10 @@ skipped step is `<skipped/>`.
   "ended": "2026-12-15T03:00:41.932566349Z",
   "status": "passed",                 // as in results.json
   "outcome": "success",
-  "completion": "completed",          // completed, canceled (Ctrl-C) or interrupted (internal error)
+  "completion": "completed",          // completed, canceled (Ctrl-C), interrupted (internal error) or refused (pre-flight)
   "dart": { "version": "v0.9.0", "commit": "62b0428", "build_date": "2026.12.14_101500" },
   "host": { "os": "linux", "arch": "amd64" },
-  "definitions": [{
+  "definitions": [{                   // the procedure, then the loaded procedures it requires
     "path": "examples/procedures/local-hello.yaml",   // also its place under definitions/
     "id": "examples.local-hello",
     "kind": "procedure",
@@ -347,8 +353,9 @@ On the local machine the directory is a temporary one, collected when
 the command ends. A step's `capture.files` names more files to store, by
 glob pattern, looked for on the step's target (for `http.request`, on
 the machine DART runs on); each is stored by its base name. A pattern
-that matches nothing fails the step with a `capture.files` check, as the
-`artifacts` option does in legacy suites:
+that matches nothing fails the step (exit `1`) with a `capture.files`
+check naming the pattern, as the `artifacts` option does in legacy
+suites:
 
 ```yaml
   capture:
