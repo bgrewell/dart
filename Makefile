@@ -44,5 +44,20 @@ install-tools:
 run:
 	$(GORUN) cmd/dart/main.go
 
+# Runs the same checks as CI: formatting, vet, the race-enabled tests and
+# --check on every example suite.
+test: fmt-check vet
+	$(GOTEST) -race ./...
+	[ -d bin ] || mkdir bin
+	$(GOBUILD) -o bin/dart ./cmd/dart
+	scripts/check-examples.sh bin/dart
+
+vet:
+	$(GOCMD) vet ./...
+
+fmt-check:
+	@unformatted="$$(gofmt -l $$(git ls-files '*.go'))"; \
+	if [ -n "$$unformatted" ]; then echo "These files need gofmt:"; echo "$$unformatted"; exit 1; fi
+
 tags:
 	gomodifytags -file $(FILE) -all -add-tags $(TAGS) -w
