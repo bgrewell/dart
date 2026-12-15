@@ -33,10 +33,10 @@ func ReadIssues(file string, proc *Procedure, c ReadCatalog) Issues {
 			return
 		}
 		if owner == "" {
-			r.errorf(call.TypePos, "assertion %s reads the result of a %s action, but step %q runs %s", call.Type, need, s.ID, runs)
+			r.errorf(call.TypePos, "assertion %s reads the result of %s action, but step %q runs %s", call.Type, article(need), s.ID, runs)
 			return
 		}
-		r.errorf(call.TypePos, "assertion %s of %s reads the result of a %s action, but step %q runs %s", call.Type, owner, need, s.ID, runs)
+		r.errorf(call.TypePos, "assertion %s of %s reads the result of %s action, but step %q runs %s", call.Type, owner, article(need), s.ID, runs)
 	}
 	for _, s := range proc.AllSteps() {
 		for _, a := range s.Assert {
@@ -67,4 +67,18 @@ func ReadIssues(file string, proc *Procedure, c ReadCatalog) Issues {
 		}
 	}
 	return issues
+}
+
+// article puts a or an before a kind of action, as it is said: an http
+// action, a cli action.
+func article(kind string) string {
+	if kind == "" {
+		return "a"
+	}
+	switch kind[0] {
+	case 'a', 'e', 'i', 'o', 'h':
+		// h, as kinds are initialisms, said letter by letter: an http
+		return "an " + kind
+	}
+	return "a " + kind
 }

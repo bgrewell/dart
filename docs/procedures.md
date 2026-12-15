@@ -81,6 +81,10 @@ dart run login.yaml --expect-outcome locked     # a run that must end locked
 | `--format text\|json` | Output format (default `text`). |
 | `--color auto\|always\|never` | Colour in text output (default `auto`: on a terminal, unless `NO_COLOR` is set). |
 | `-v`, `--verbose` | Show the full stdout and stderr, or response body, of a step that fails. |
+| `--non-interactive` | Never ask a person: manual steps are blocked. A run is also non-interactive when stdin or stdout is not a terminal. See [Manual steps](#manual-steps). |
+| `--operator name` | Who confirms manual steps (default: the OS user name). |
+| `--answers file` | Confirm manual steps from a YAML file, as an agent. Needs `--allow-agent-confirmation`. |
+| `--allow-agent-confirmation` | Allow `--answers` to confirm manual steps. Without it, `--answers` is refused (exit `2`). |
 
 Giving the same `--input` or `--env-value` twice is an error.
 
@@ -226,7 +230,8 @@ Encode such a secret before it goes into a URL, or send it in a header.
 | `0` | Every step passed, and the run ended with the expected outcome. |
 | `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
 | `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. |
-| `3` | `unclassified`: a decision point where nothing passed, or a script claimed an outcome whose assertions did not pass. |
+| `3` | `unclassified`: a decision point where nothing passed, or a script's claim or a manual step's answer reached an outcome whose assertions did not pass. |
+| `4` | `incomplete`: a manual step was blocked, because nobody could answer or no answer came in time. |
 | `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the run was interrupted (Ctrl-C); or the run record could not be created or written. |
 
 A procedure that reaches a non-default outcome does not pass by default,
@@ -283,6 +288,8 @@ and `step.finished`), and, where they apply, `step`, `action`,
 |---|---|
 | `run.started` | The run starts. |
 | `step.started` | A step starts; `message` is its title. |
+| `manual.confirmed` | A manual step was confirmed: `value` is the confirmation. |
+| `manual.blocked` | A manual step was blocked: `message` says why. |
 | `script.attempt` | One try of a script step's script, sent as soon as the try ends: `attempt` counts from 1; `status` is `retry` for a try that will be retried, else the action's `passed` or `error`. |
 | `action.completed` | The step's action ended: `status` is `passed` or `error`. |
 | `assertion.completed` | An assertion was judged; `index` is its place in `assert:`, `-1` for an implicit check. |
@@ -314,7 +321,10 @@ default outcome's final check, when it has assertions, is a testcase
 `<outcome>: final check`. A failed
 step has a `<failure>` listing each failed assertion's expected and
 found values; a step that errored or was unclassified has an `<error>`
-with its error; a skipped step is `<skipped/>`.
+with its error; a skipped step is `<skipped/>`. A blocked manual step is
+`<skipped message="blocked: needs a person">` with why: it did not run to
+the end, but it did not break either, and the run's exit code, `4`,
+still fails the job.
 
 ```xml
 <testsuite name="examples.local-hello" tests="2" failures="1" errors="0" skipped="0" time="0.008" timestamp="2026-12-15T03:00:41Z">
@@ -711,6 +721,10 @@ Every step has an `id` and a `title`, and exactly one of `action`,
 
 ### Manual steps
 
+A manual step pauses for a person, for what cannot be automated, such as
+booting a server from an installer. Automated assertions can still
+follow it.
+
 ```yaml
 - id: boot-installer
   title: Boot the server from the ISO
@@ -726,11 +740,100 @@ Every step has an `id` and a `title`, and exactly one of `action`,
   decide: [install-failed]
 ```
 
-- `instructions` is required.
-- An `answers` entry maps an answer to an outcome, and that outcome must be
-  listed in the step's `decide`.
-- `mutates` and `destructive` are optional. Without them, the step counts
-  as one that mutates.
+| Key | Meaning |
+|---|---|
+| `instructions` | Required. What to do; references are resolved, and secrets shown as `***`. |
+| `confirm` | The question (default `Done?`). |
+| `evidence` | Files to attach, each with a `type` (free text, such as `photo`) and `required` (default `false`). |
+| `timeout` | How long to wait for an answer (default: no limit). With no answer in time, the step is blocked. |
+| `answers` | Answers that reach an outcome, which the step's `decide` must list. |
+| `mutates`, `destructive` | Optional; recorded in the step's result. Without them, the step counts as one that mutates. |
+
+See [`examples/procedures/manual-check.yaml`](../examples/procedures/manual-check.yaml).
+
+**Interactive runs.** A run is interactive when stdin and stdout are
+both terminals and `--non-interactive` is not given. DART shows the
+step's title and instructions, asks for each evidence file by path, then
+asks the question:
+
+```text
+  Manual step boot-installer: Boot the server from the ISO
+
+    Power on the server and pick the USB device.
+
+  Evidence 1 of 1, photo (optional; leave blank to skip), file path: /tmp/screen.jpg
+  Did the installer reach the language screen? [yes/no] yes
+```
+
+- The answers are `yes` (or `y`), `no` (or `n`), and the keys of
+  `answers`, in any case. Anything else is asked again.
+- A blank path skips an evidence item that is not required. A required
+  item, or a path that is not a readable file, is asked again.
+- Ctrl-C at the prompt cancels the run (exit `5`).
+- With `--format json`, the prompts go to stderr.
+
+**What the answer means.**
+
+- `yes`: the run continues, if the step's own assertions pass. They read
+  the confirmation (below), like any step's document.
+- An answer in `answers`: that outcome is reached if its assertions pass,
+  or if it has none; the step's own assertions are not evaluated. If the
+  outcome's assertions fail, the run is unclassified (exit `3`): `the
+  operator answered no, which maps to install-failed, but
+  install-failed's assertions did not pass`.
+- `no`, when `answers` does not map it: the step fails (exit `1`), with
+  `the operator answered no`, through its implicit `manual.confirmed`
+  check.
+
+**Non-interactive runs.** In CI, with `--non-interactive`, or when stdin
+or stdout is not a terminal, nobody can answer. The step is `blocked`:
+`manual step needs a person; run interactively or supply --answers`. The
+steps after it are skipped, and the run ends `incomplete` (exit `4`),
+never passed. A manual step that times out is blocked in the same way.
+The run is recorded as usual, with completion `completed` and status
+`incomplete`.
+
+**Agents and automation.** An agent cannot confirm a manual step unless
+the run allows it: `--answers file` is refused (exit `2`) without
+`--allow-agent-confirmation`. The file maps step ids to answers:
+
+```yaml
+boot-installer:
+  answer: yes
+  evidence: [screen.jpg]       # relative to this file, in the order of the step's evidence
+  operator: release-bot        # default: --operator, else the OS user
+```
+
+The file is checked before anything runs: every entry must name a manual
+step of the procedure, give an answer it accepts, and supply its required
+evidence in readable files, or nothing runs (exit `2`). Its answers are
+recorded with `confirmed_by: agent`. A step the file does not answer is
+asked of a person in an interactive run, and is blocked otherwise.
+
+**The confirmation.** A confirmed manual step's document is its
+confirmation, which `json.*`, `output.equals` and `outputs` read:
+
+```json
+{
+  "answer": "yes",
+  "confirmed_by": "person",
+  "operator": "ada",
+  "at": "2026-12-15T04:03:49Z",
+  "evidence": [
+    {"type": "photo", "path": "files/boot-installer/evidence/1-screen.jpg", "sha256": "a835…"}
+  ]
+}
+```
+
+- `operator` is `--operator name`, or the OS user name.
+- `confirmed_by` is `person`, or `agent` for an answer from `--answers`.
+- Evidence files are copied into the run record under
+  `files/<step id>/evidence/`, numbered in the order given. Text is
+  redacted like any captured file, and a binary file gets the usual
+  warning; `sha256` is of the file as supplied. The manifest lists each
+  with its media type.
+- The confirmation is in the step's `confirmation` in `results.json`, and
+  in the `manual.confirmed` event.
 
 ### Script steps
 

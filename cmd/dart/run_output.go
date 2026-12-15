@@ -61,6 +61,8 @@ func (p *runPrinter) step(s *engine.StepResult) {
 		mark, c = "!", p.fail
 	case engine.StepUnclassified:
 		mark, c = "?", p.fail
+	case engine.StepBlocked:
+		mark, c = "‖", p.fail
 	case engine.StepSkipped:
 		mark, c = "-", p.dim
 	}
@@ -73,6 +75,13 @@ func (p *runPrinter) step(s *engine.StepResult) {
 		id = s.Outcome + "/" + s.ID
 	}
 	p.printf("  %s %s  %s  %s\n", c.Sprint(mark), id, s.Title, timing)
+	if cf := s.Confirmation; cf != nil {
+		line := fmt.Sprintf("answered %s by %s (%s)", cf.Answer, cf.Operator, cf.ConfirmedBy)
+		for _, ev := range cf.Evidence {
+			line += fmt.Sprintf("; %s evidence %s", ev.Type, ev.Path)
+		}
+		p.printf("      %s\n", p.dim.Sprint(line))
+	}
 	if s.Decision != nil {
 		p.decision(s)
 	} else {
@@ -192,7 +201,7 @@ func (p *runPrinter) summary(r *engine.RunResult, expected string) {
 	for _, x := range []struct {
 		s    engine.StepStatus
 		noun string
-	}{{engine.StepFailed, "failed"}, {engine.StepError, "errored"}, {engine.StepUnclassified, "unclassified"}, {engine.StepSkipped, "skipped"}} {
+	}{{engine.StepFailed, "failed"}, {engine.StepError, "errored"}, {engine.StepUnclassified, "unclassified"}, {engine.StepBlocked, "blocked"}, {engine.StepSkipped, "skipped"}} {
 		if counts[x.s] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[x.s], x.noun))
 		}
@@ -226,6 +235,8 @@ func (p *runPrinter) caseLine(c *engine.CaseResult) {
 		mark, col = "✗", p.fail
 	case c.Status == engine.RunUnclassified:
 		mark, col = "?", p.fail
+	case c.Status == engine.RunIncomplete:
+		mark, col = "‖", p.fail
 	case c.Status == engine.RunCanceled:
 		mark, col = "-", p.dim
 	default:
@@ -262,6 +273,8 @@ func (p *runPrinter) suiteSummary(r *engine.SuiteResult) {
 			counts["failed"]++
 		case c.Status == engine.RunUnclassified:
 			counts["unclassified"]++
+		case c.Status == engine.RunIncomplete:
+			counts["incomplete"]++
 		case c.Status == engine.RunCanceled:
 			counts["canceled"]++
 		default:
@@ -269,7 +282,7 @@ func (p *runPrinter) suiteSummary(r *engine.SuiteResult) {
 		}
 	}
 	parts := []string{fmt.Sprintf("%d passed", counts["passed"])}
-	for _, k := range []string{"failed", "errored", "unclassified", "canceled"} {
+	for _, k := range []string{"failed", "errored", "unclassified", "incomplete", "canceled"} {
 		if counts[k] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
 		}

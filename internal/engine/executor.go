@@ -176,6 +176,13 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		res.Interrupted = true
 	case res.Decision != nil && res.Decision.Message != "":
 		res.Error = res.Decision.Message
+	case res.Status == RunIncomplete:
+		for _, sr := range res.Steps {
+			if sr.Status == StepBlocked {
+				res.Error = fmt.Sprintf("step %q is blocked: %s", sr.ID, sr.Error)
+				break
+			}
+		}
 	}
 	d := res.DurationMS
 	e.emit(Event{Type: EventRunFinished, Status: string(res.Status), DurationMS: &d, Message: res.Error, Outcome: res.Outcome})
@@ -240,7 +247,8 @@ func (e *Executor) notifyFinished(sr *StepResult) {
 }
 
 // runStatus derives the run status: canceled, then error, then
-// unclassified, then failed, else passed. The default outcome's final
+// incomplete (a blocked manual step), then unclassified, then failed,
+// else passed. The default outcome's final
 // check counts like a step's assertions.
 func runStatus(ctx context.Context, res *RunResult) RunStatus {
 	if ctx.Err() != nil {
@@ -248,7 +256,7 @@ func runStatus(ctx context.Context, res *RunResult) RunStatus {
 	}
 	status := RunPassed
 	worse := func(s RunStatus) {
-		rank := map[RunStatus]int{RunPassed: 0, RunFailed: 1, RunUnclassified: 2, RunError: 3}
+		rank := map[RunStatus]int{RunPassed: 0, RunFailed: 1, RunUnclassified: 2, RunIncomplete: 3, RunError: 4}
 		if rank[s] > rank[status] {
 			status = s
 		}
@@ -259,6 +267,8 @@ func runStatus(ctx context.Context, res *RunResult) RunStatus {
 			worse(RunError)
 		case StepUnclassified:
 			worse(RunUnclassified)
+		case StepBlocked:
+			worse(RunIncomplete)
 		case StepFailed:
 			worse(RunFailed)
 		}
@@ -291,6 +301,9 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 		e.emitAction(ps, ar)
 		return sr, nil
 	}
+	if m := ps.Step.Manual; m != nil {
+		sr.Mutates, sr.Destructive = m.Mutates, m.Destructive
+	}
 	step := StepContext{RunID: e.runID, StepID: ps.Step.ID, Attempt: e.attemptEvent(ps)}
 	if ps.Step.Capture != nil {
 		patterns, err := e.capturePatterns(ps.Step.Capture.Files)
@@ -314,6 +327,15 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	if o := ar.Observation; o != nil && o.Script != nil {
 		sr.Attempts = o.Script.Attempts
 	}
+	var blocked *BlockedError
+	if errors.As(err, &blocked) {
+		msg := e.redactor.String(blocked.Reason)
+		ar.Status, ar.Error = StepBlocked, msg
+		sr.Status, sr.Error = StepBlocked, msg
+		e.emitAction(ps, ar)
+		e.emit(Event{Type: EventManualBlocked, Step: ps.Step.ID, Status: string(StepBlocked), Message: msg})
+		return sr, obs
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("canceled: %w", err)
@@ -324,6 +346,10 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	}
 	ar.Status = StepPassed
 	e.emitAction(ps, ar)
+	if c := ar.Observation.Confirmation; c != nil {
+		sr.Confirmation = c
+		e.emit(Event{Type: EventManualConfirmed, Step: ps.Step.ID, Message: fmt.Sprintf("answered %s by %s (%s)", c.Answer, c.Operator, c.ConfirmedBy), Value: c, HasValue: true})
+	}
 
 	var outputs map[string]any
 	var outputsErr error
@@ -334,7 +360,9 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 			return sr, obs
 		}
 	}
-	if len(ps.Decide) > 0 {
+	// A manual step decides only through an answer mapped to an
+	// outcome; otherwise its own assertions judge the answer
+	if len(ps.Decide) > 0 && (ps.Step.Manual == nil || obs.Claim != "") {
 		// The outcomes a step decides can read its outputs, so they are
 		// extracted first. An outcome's observation may not hold them:
 		// failing to extract them is an error only on the happy path.
@@ -367,7 +395,7 @@ func (e *Executor) runStep(ctx context.Context, ps *PlanStep) (*StepResult, *Obs
 	if sr.Status != StepPassed {
 		return sr, obs
 	}
-	if len(ps.Decide) == 0 {
+	if len(ps.Decide) == 0 || ps.Step.Manual != nil && obs.Claim == "" {
 		outputs, outputsErr = extractOutputs(ps, obs)
 	}
 	if outputsErr != nil {
