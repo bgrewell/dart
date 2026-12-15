@@ -41,6 +41,11 @@ type RunResult struct {
 	DurationMS int64          `json:"duration_ms"`
 	Inputs     map[string]any `json:"inputs"`
 	Steps      []*StepResult  `json:"steps"`
+	// RunDir is the run record's directory, when the run keeps one.
+	RunDir string `json:"run_dir,omitempty"`
+	// Interrupted is set when the run stopped on an internal error rather
+	// than ending on its own.
+	Interrupted bool `json:"-"`
 }
 
 // Counts returns how many steps ended with each status.

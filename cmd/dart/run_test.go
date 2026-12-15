@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,10 @@ func (echoNode) Setup() error    { return nil }
 func (echoNode) Teardown() error { return nil }
 func (echoNode) Close() error    { return nil }
 func (echoNode) Execute(cmd string, _ ...execution.ExecutionOption) (*execution.ExecutionResult, error) {
+	// Echo the step's own command, without the artifacts prefix
+	if _, rest, ok := strings.Cut(cmd, "export "+actions.AliasEnvVar+"; "); ok {
+		cmd = rest
+	}
 	code := 0
 	if strings.Contains(cmd, "FAIL") {
 		code = 1
@@ -48,8 +53,13 @@ func writeFile(t *testing.T, dir, name, content string) string {
 	return p
 }
 
+// runCLI runs dart run with args, writing its record to a new temporary
+// directory unless args name one.
 func runCLI(t *testing.T, env runEnv, args ...string) (int, string, string) {
 	t.Helper()
+	if !slices.Contains(args, "--artifacts-dir") && !slices.Contains(args, "-h") {
+		args = append(args, "--artifacts-dir", filepath.Join(t.TempDir(), "run"))
+	}
 	var out, errOut bytes.Buffer
 	code := runProcedure(context.Background(), args, &out, &errOut, env)
 	return code, out.String(), errOut.String()
@@ -360,6 +370,6 @@ func TestRunExitCodes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var out bytes.Buffer
-	assert.Equal(t, 5, runProcedure(ctx, []string{p}, &out, io.Discard, runTestEnv(nil)))
+	assert.Equal(t, 5, runProcedure(ctx, []string{p, "--artifacts-dir", filepath.Join(t.TempDir(), "run")}, &out, io.Discard, runTestEnv(nil)))
 	assert.Contains(t, out.String(), "canceled")
 }

@@ -159,6 +159,12 @@ func sanitizeXML(s string) string {
 	}, s)
 }
 
+// SanitizeXML removes the runes XML 1.0 cannot hold, for other JUnit
+// writers.
+func SanitizeXML(s string) string {
+	return sanitizeXML(s)
+}
+
 func renderJUnit(r *Report) ([]byte, error) {
 	errorCount := 0
 	for _, test := range r.Tests {

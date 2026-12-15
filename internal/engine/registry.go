@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -45,7 +46,27 @@ type Param struct {
 type Problem = procedure.ParamProblem
 
 // ActionFunc performs an action with its resolved parameters.
-type ActionFunc func(ctx context.Context, params Params) (*Observation, error)
+type ActionFunc func(ctx context.Context, step StepContext, params Params) (*Observation, error)
+
+// FileSink stores the files a step produces in the run record. Its
+// method set is artifacts.Collector's, so capture can collect into it.
+type FileSink interface {
+	// AddFile stores the contents of r as rel, a '/'-separated path
+	// relative to the step's directory, and returns the path written.
+	AddFile(rel string, r io.Reader) (string, error)
+}
+
+// StepContext is what an action knows about the step it runs for.
+type StepContext struct {
+	// StepID is the step's id.
+	StepID string
+	// Files stores files the step produces: what its command leaves in
+	// DART_ARTIFACTS_DIR and what Capture matches. It is nil when the run
+	// keeps no record.
+	Files FileSink
+	// Capture holds the step's capture.files patterns.
+	Capture []string
+}
 
 // Action is a registered action type.
 type Action struct {

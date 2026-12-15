@@ -95,7 +95,7 @@ func TestCLIExec(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a, _ := registry(t, Options{Nodes: map[string]ifaces.Node{LocalTarget: tt.node}}).LookupAction("cli.exec")
-			obs, err := a.Run(context.Background(), tt.params)
+			obs, err := a.Run(context.Background(), engine.StepContext{}, tt.params)
 			if tt.err != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.err)
@@ -157,12 +157,12 @@ func TestCLIExecTimeoutAndCancel(t *testing.T) {
 	defer close(block)
 	nodes := map[string]ifaces.Node{LocalTarget: &fakeNode{block: block}}
 	a, _ := registry(t, Options{Nodes: nodes}).LookupAction("cli.exec")
-	_, err := a.Run(context.Background(), engine.Params{"command": "sleep", "timeout": "20ms"})
+	_, err := a.Run(context.Background(), engine.StepContext{}, engine.Params{"command": "sleep", "timeout": "20ms"})
 	assert.EqualError(t, err, "timed out after 20ms; the command was not killed")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = a.Run(ctx, engine.Params{"command": "sleep"})
+	_, err = a.Run(ctx, engine.StepContext{}, engine.Params{"command": "sleep"})
 	assert.EqualError(t, err, "context canceled; the command was not killed")
 }
 
@@ -187,7 +187,7 @@ func TestHTTPRequest(t *testing.T) {
 	defer srv.Close()
 	a, _ := registry(t, Options{}).LookupAction("http.request")
 
-	obs, err := a.Run(context.Background(), engine.Params{"url": srv.URL + "/json"})
+	obs, err := a.Run(context.Background(), engine.StepContext{}, engine.Params{"url": srv.URL + "/json"})
 	require.NoError(t, err)
 	assert.Equal(t, "GET", got.method)
 	assert.Equal(t, 200, obs.HTTP.Status)
@@ -195,7 +195,7 @@ func TestHTTPRequest(t *testing.T) {
 	assert.Equal(t, map[string]any{"items": []any{1.0, 2.0}}, obs.Document)
 	assert.Nil(t, a.Implicit, "http.request has no implicit status check")
 
-	obs, err = a.Run(context.Background(), engine.Params{"url": srv.URL + "/x", "method": "post", "body": map[string]any{"a": 1}, "headers": map[string]any{"Authorization": "Bearer t"}})
+	obs, err = a.Run(context.Background(), engine.StepContext{}, engine.Params{"url": srv.URL + "/x", "method": "post", "body": map[string]any{"a": 1}, "headers": map[string]any{"Authorization": "Bearer t"}})
 	require.NoError(t, err)
 	assert.Equal(t, "POST", got.method)
 	assert.Equal(t, "application/json", got.ctype)
@@ -205,17 +205,17 @@ func TestHTTPRequest(t *testing.T) {
 	assert.Equal(t, "not found", obs.HTTP.Body)
 	assert.False(t, obs.HasDocument)
 
-	_, err = a.Run(context.Background(), engine.Params{"url": srv.URL, "method": "PUT", "body": "raw text"})
+	_, err = a.Run(context.Background(), engine.StepContext{}, engine.Params{"url": srv.URL, "method": "PUT", "body": "raw text"})
 	require.NoError(t, err)
 	assert.Equal(t, "raw text", got.body)
 	assert.Empty(t, got.ctype)
 
-	_, err = a.Run(context.Background(), engine.Params{"url": srv.URL + "/slow", "timeout": "20ms"})
+	_, err = a.Run(context.Background(), engine.StepContext{}, engine.Params{"url": srv.URL + "/slow", "timeout": "20ms"})
 	assert.ErrorContains(t, err, "context deadline exceeded")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = a.Run(ctx, engine.Params{"url": srv.URL + "/json"})
+	_, err = a.Run(ctx, engine.StepContext{}, engine.Params{"url": srv.URL + "/json"})
 	assert.ErrorContains(t, err, "context canceled")
 }
 
