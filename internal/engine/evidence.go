@@ -185,16 +185,23 @@ func (e *Executor) stepEvidence(ctx context.Context, ps *PlanStep, sr *StepResul
 }
 
 // screenshot takes a step's capture.screenshot, of the session it names,
-// else of the step's own browser session, else of the default one.
+// else of the step's own browser session, the one its action or script
+// names or the default one, whether or not it opened, else of the
+// default one.
 func (e *Executor) screenshot(ctx context.Context, ps *PlanStep, sr *StepResult, obs *Observation, sink EvidenceSink) error {
 	shot := ps.Step.Capture.Screenshot
 	params, err := e.resolver.ResolveParams(shot.Call.Params)
 	if err != nil {
 		return fmt.Errorf("resolving its parameters: %w", err)
 	}
-	name := procedure.DefaultBrowserSession
-	if obs != nil && obs.Browser != nil && obs.Browser.Session != "" {
+	own := ps.browserSession()
+	name := own
+	switch {
+	case name != "":
+	case obs != nil && obs.Browser != nil && obs.Browser.Session != "":
 		name = obs.Browser.Session
+	default:
+		name = procedure.DefaultBrowserSession
 	}
 	if name, err = params.String(procedure.SessionParam, name); err != nil {
 		return err
@@ -212,6 +219,11 @@ func (e *Executor) screenshot(ctx context.Context, ps *PlanStep, sr *StepResult,
 	}
 	sess, ok := e.sessions.peek(name)
 	if !ok {
+		if name == own {
+			// The step's own session: the step opened it, or failed to.
+			// No other session's page stands in for it
+			return fmt.Errorf("session %s has no page: it failed to open", name)
+		}
 		return fmt.Errorf("session %s has no page yet: no step has used it", name)
 	}
 	ss, ok := sess.(ScreenshotSession)
@@ -271,4 +283,20 @@ func (s *sessionSet) openNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// browserSession is the browser session the step's action or playwright
+// script runs in: the one it names, else the default browser session; ""
+// when it runs in none.
+func (ps *PlanStep) browserSession() string {
+	if ps.Call == nil {
+		return ""
+	}
+	if ps.Call.Type != PlaywrightAction && (ps.Action == nil || ps.Action.Session != procedure.SessionTypeBrowser) {
+		return ""
+	}
+	if name, ok := ps.Call.Params[procedure.SessionParam].(string); ok && name != "" {
+		return name
+	}
+	return procedure.DefaultBrowserSession
 }

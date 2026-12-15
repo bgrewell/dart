@@ -2152,7 +2152,12 @@ failed step is often the one that matters, and taking it before the
 assertions would show the page before it had settled. A step can take a
 screenshot of a page whatever its action: an `http.request` step can
 take the browser's page after changing what it shows. A session no step
-has used has no page, and is not opened for a screenshot.
+has used has no page, and is not opened for a screenshot. Without
+`session`, the screenshot is of the step's own browser session, the one
+its browser action or `playwright:` script names, or the default one;
+when that session failed to open, the step has failed, and the
+screenshot is a warning on it (`session ui has no page: it failed to
+open`): no other session's page stands in for it.
 
 A screenshot that cannot be taken makes a step that passed an error:
 evidence asked for must not go missing unseen. On a step that had failed
