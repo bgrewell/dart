@@ -213,6 +213,11 @@ func SessionsAcross(plan *Plan, index int, reg *Registry) []string {
 		}
 	}
 	for _, o := range plan.Procedure.Outcomes {
+		// An outcome's assertions are judged at the end, after the
+		// checkpoint, in the session they name or the default one
+		for n := range stepSessions(&procedure.Step{Assert: o.Assert}, reg) {
+			after[n] = true
+		}
 		for _, s := range o.Then {
 			for n := range stepSessions(s, reg) {
 				after[n] = true
@@ -238,15 +243,31 @@ func stepSessions(s *procedure.Step, reg *Registry) map[string]bool {
 	for name, kind := range procedure.DefaultSessions {
 		defaults[kind] = name
 	}
+	// The session the step's own action runs in, and its kind: an
+	// assertion or screenshot of that kind that names none reads it
+	var own, ownKind string
+	if s.Action != nil {
+		ownKind = reg.ActionSession(s.Action.Type)
+		if name, ok := s.Action.Params[procedure.SessionParam].(string); ok && name != "" {
+			own = name
+		} else if ownKind != "" {
+			own = defaults[ownKind]
+		}
+	}
 	call := func(c *procedure.Call, kind string) {
-		if name, ok := c.Params[procedure.SessionParam].(string); ok && name != "" {
+		switch name, ok := c.Params[procedure.SessionParam].(string); {
+		case ok && name != "":
 			used[name] = true
-		} else if kind != "" && defaults[kind] != "" {
+		case kind == "":
+			// It runs in no session
+		case own != "" && (kind == anyKind || kind == ownKind):
+			used[own] = true
+		case kind != "" && defaults[kind] != "":
 			used[defaults[kind]] = true
 		}
 	}
-	if s.Action != nil {
-		call(s.Action, reg.ActionSession(s.Action.Type))
+	if s.Action != nil && own != "" {
+		used[own] = true
 	}
 	if s.Script != nil && s.Script.Session != "" {
 		used[s.Script.Session] = true
@@ -257,10 +278,20 @@ func stepSessions(s *procedure.Step, reg *Registry) map[string]bool {
 		call(a, reg.AssertionSession(a.Type))
 	}
 	if s.Capture != nil && s.Capture.Screenshot != nil {
-		call(s.Capture.Screenshot.Call, procedure.SessionTypeBrowser)
+		// A screenshot takes the step's own session, of any kind, else
+		// the browser
+		kind := procedure.SessionTypeBrowser
+		if own != "" {
+			kind = anyKind
+		}
+		call(s.Capture.Screenshot.Call, kind)
 	}
 	return used
 }
+
+// anyKind is the kind of a call that takes the step's own session, of
+// whatever kind it is.
+const anyKind = "*"
 
 func sortedNames(m map[string]bool) []string {
 	out := make([]string, 0, len(m))

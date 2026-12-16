@@ -1052,9 +1052,14 @@ In `junit.xml`, a resumed step is skipped with the message `resumed: ran
 in the run this one resumed from`. `--cleanup created`, the default,
 keeps the resumed nodes, so the same checkpoint can be resumed again.
 
-Sessions start afresh: a browser or HTTP session that steps on both
-sides of the checkpoint use does not keep what the earlier steps did in
-it, such as signing in. The run warns about each such session.
+Sessions start afresh: a browser, HTTP or console session that steps on
+both sides of the checkpoint use does not keep what the earlier steps
+did in it, such as signing in. The run warns about each such session,
+counting a `console.text` or screenshot that reads its step's session
+without naming it, and an outcome's assertions, which are judged after
+the checkpoint. A console session connects afresh to the restored node,
+so its screen is what the snapshot holds: the guest's login shell
+survives only a `stateful` checkpoint.
 
 Rules, checked by `dart validate`:
 
