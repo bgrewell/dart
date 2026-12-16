@@ -377,7 +377,8 @@ func (st *suiteRun) planResume(sc *suiteCase, inputs [2][]string, ref *resumeRef
 	if err != nil {
 		return err
 	}
-	resumed, warnings, err := planResume(runRequest{plan: sc.plan, reg: st.reg, environment: st.environment, resume: &r}, &engine.Resolver{Inputs: bound})
+	resolver := &engine.Resolver{Inputs: bound, Env: st.resolver.Env, LookupOS: st.resolver.LookupOS, Secrets: st.resolver.Secrets, Redactor: st.redactor}
+	resumed, warnings, err := planResume(runRequest{plan: sc.plan, reg: st.reg, environment: st.environment, resume: &r, redactor: st.redactor}, resolver)
 	if err != nil {
 		return fmt.Errorf("case %s: %w", sc.c.ID, err)
 	}
@@ -420,6 +421,11 @@ func (st *suiteRun) finish(res *engine.SuiteResult, completion runrecord.Complet
 func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]string) int {
 	f := st.flags
 	res := st.result(cases, time.Now())
+	if st.resumed != nil {
+		from := st.resumed.From
+		from.Case = cases[0].c.ID
+		res.ResumedFrom = &from
+	}
 	st.secretNames = map[string]bool{}
 	var out *runPrinter
 	if f.format == "text" {

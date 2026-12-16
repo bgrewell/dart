@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bgrewell/dart/internal/artifacts"
 	"github.com/bgrewell/dart/internal/engine"
 )
 
@@ -41,10 +42,28 @@ func (r *Recorder) WriteCheckpoint(st *engine.CheckpointState) error {
 // such checkpoint.
 var ErrNoCheckpoint = errors.New("no such checkpoint")
 
+// ErrNoRecord is returned by ReadCheckpoint for a directory that does
+// not exist or holds no run record.
+var ErrNoRecord = errors.New("no run record")
+
+// IsRecord reports whether dir holds a run record: its events, which a
+// run writes first, or its manifest, which it writes last.
+func IsRecord(dir string) bool {
+	for _, f := range []string{EventsFile, artifacts.ManifestFile} {
+		if info, err := os.Stat(filepath.Join(dir, f)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadCheckpoint reads the checkpoint called name from the run record in
 // dir; with no name, the last one the run took, by its place among the
 // steps.
 func ReadCheckpoint(dir, name string) (*engine.CheckpointState, error) {
+	if !IsRecord(dir) {
+		return nil, fmt.Errorf("%w at %s", ErrNoRecord, dir)
+	}
 	if name != "" {
 		return readCheckpoint(dir, name)
 	}

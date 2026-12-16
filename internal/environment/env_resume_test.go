@@ -113,3 +113,28 @@ func TestEnvCleanupAfterCheckOnly(t *testing.T) {
 	_, err = e.Cleanup()
 	assert.NoError(t, err)
 }
+
+// ownerNode keeps the options it is resumed with.
+type ownerNode struct {
+	resumableNode
+	opts []ifaces.ResumeOptions
+}
+
+func (n *ownerNode) ResumeCheck(o ifaces.ResumeOptions) error {
+	n.opts = append(n.opts, o)
+	return nil
+}
+
+// A procedure's checkpoint is named as the procedure's to the node.
+func TestEnvResumePassesTheOwner(t *testing.T) {
+	f := newResumeFixture()
+	node := &ownerNode{resumableNode: resumableNode{fakeNode{name: "app", j: f.j}}}
+	e := NewEnv("lab", f.cfg(), WithBuilder(func(*config.Configuration) (map[string]ifaces.Node, []ifaces.PlatformManager, error) {
+		return map[string]ifaces.Node{"app": node, "db": f.db}, nil, nil
+	}))
+	e.ResumeFrom(&config.ResumePoint{Name: "base", Nodes: []string{"app"}, LaterCheckpoints: []string{"later"}, Owner: "procedure"})
+	require.NoError(t, e.CheckResume())
+	require.Len(t, node.opts, 1)
+	assert.Equal(t, "procedure", node.opts[0].Owner)
+	assert.Equal(t, []string{"later"}, node.opts[0].LaterCheckpoints)
+}

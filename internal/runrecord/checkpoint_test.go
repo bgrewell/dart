@@ -57,6 +57,7 @@ func TestWriteAndReadCheckpoints(t *testing.T) {
 func TestReadCheckpointRefusesBadFiles(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, CheckpointsDir), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, EventsFile), nil, 0o600))
 	write := func(name, body string) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, CheckpointsDir, name+".json"), []byte(body), 0o600))
 	}

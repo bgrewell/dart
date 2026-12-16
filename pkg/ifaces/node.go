@@ -112,6 +112,9 @@ type ResumeOptions struct {
 	// Snapshot describe a run being discarded, and may be deleted so the
 	// restore can proceed; no other snapshot is ever deleted.
 	LaterCheckpoints []string
+	// Owner is what the checkpoints belong to, for messages: "procedure"
+	// for a procedure's; empty means a suite's.
+	Owner string
 	// Note reports what Resume does beyond the restore, such as deleting
 	// a later checkpoint. Nil discards the messages.
 	Note func(message string)

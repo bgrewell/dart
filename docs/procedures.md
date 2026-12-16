@@ -956,18 +956,32 @@ gets `checkpoints/<name>.json`, which holds what a resume needs:
 - a digest of every step up to and including the checkpoint;
 - a digest of each input's value; secret inputs are named, never hashed;
 - every output of the steps before it, redacted. An output that held a
-  secret is listed under `unrecorded_outputs`: its value is not saved.
+  secret is listed under `unrecorded_outputs`: its value is not saved;
+- a digest of each `env` and `os` value those steps refer to, under
+  `values`, with the first step that does;
+- a digest of each checkpointed node's definition in the environment,
+  under `node_definitions`, and of each of its parts (its top-level keys,
+  and each key of its `options`), to say what changed.
 
 `--resume dir#name` starts a new run from there. `#name` may be left out
 to resume from the last checkpoint the run took. Before anything is set
 up, pre-flight refuses the resume (exit `2`, nothing run, the refused run
 recorded) when:
 
-- the record has no such checkpoint, or another procedure took it;
+- the directory holds no run record (`no run record at <dir>`), the
+  record has no such checkpoint, or another procedure took it;
 - it was taken against another environment, or the run has no `--env`;
 - the checkpoint has moved, or any step up to it was added, removed or
   changed;
 - an input differs, or an input became, or stopped being, a secret;
+- an `env` or `os` value a step up to the checkpoint refers to has
+  changed: `step configure used env.region, which has changed since
+  checkpoint installed was taken`;
+- the environment's definition of a checkpointed node has changed:
+  `node app's definition in environment lab has changed since checkpoint
+  installed was taken (changed: options.image)`. The snapshot would bring
+  back the old instance, its image, limits and addresses with it, beside
+  nodes set up from the new definition;
 - a step after it, or an outcome, refers to an output it could not save;
 - a node has lost its snapshot, or has snapshots taken after it that
   are not this procedure's later checkpoints (see the [legacy
@@ -978,14 +992,40 @@ references replaced by the inputs' values. References to secrets, to
 inputs of type `secret`, and to `env`, `os` and `steps` are hashed as
 written, so a secret's value never reaches the record, and a new secret
 value does not refuse a resume. A script step's digest covers its
-script's file too. Steps after the checkpoint may change freely: that is
-what resuming is for.
+script's file too.
+
+An `env` or `os` value is hashed as its value, so changing it, with
+`--env-value` or in the environment's `values:`, refuses the resume. A
+value that holds a secret is hashed as its reference alone, so its value
+never reaches the record and a new value does not refuse a resume; a
+value that becomes, or stops being, a secret does. A node fact,
+`{{env.nodes.<node>.<fact>}}`, is the node's own, read from it once it is
+set up, and is not compared. A node's definition holds no references
+(an environment refuses them), so it is hashed as written.
+
+What may change between the run that took the checkpoint and the
+resumed one:
+
+| Change | Resume |
+|---|---|
+| A step after the checkpoint, or a new one there | Allowed: that is what resuming is for |
+| An outcome, or its `then:` steps | Allowed, unless it needs an output the checkpoint could not save |
+| An `env` or `os` value only steps after the checkpoint use | Allowed |
+| A secret's value | Allowed: never compared |
+| The definition of a node the checkpoint did not snapshot | Allowed: the node is recreated from the new definition |
+| The environment's `docker` or `lxd` blocks | Allowed: what the first run kept is adopted |
+| A step up to the checkpoint, its script, or where the checkpoint is | Refused |
+| An input | Refused |
+| An `env` or `os` value a step up to the checkpoint uses | Refused |
+| The definition of a node the checkpoint snapshotted | Refused |
+| The environment's id, or the procedure's | Refused |
 
 The resumed run restores the checkpoint's nodes from their snapshots,
 adopts the platform resources the first run kept, and recreates every
 other node from scratch, as a legacy `--resume` does. It reloads the
 saved outputs, records every step up to and including the checkpoint as
-`resumed`, not `passed`, and runs the steps after it. Its
+`resumed`, not `passed`, with the outputs it reloaded for it, redacted,
+under `outputs`, and runs the steps after it. Its
 `manifest.json` and `results.json` link to the original run:
 
 ```json
@@ -1034,6 +1074,10 @@ environment does not define, or whose type cannot take snapshots: only
 dart test lab.suite --env lab.yaml --cleanup none --case install --artifacts-dir dart-artifacts/suite
 dart test lab.suite --env lab.yaml --case install --resume dart-artifacts/suite#installed
 ```
+
+The suite's own `manifest.json` and `results.json` carry `resumed_from`
+too, with `case` naming the case that resumed; the case's record carries
+it without.
 
 ## Files
 

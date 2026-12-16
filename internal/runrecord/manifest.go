@@ -352,6 +352,7 @@ func (r *Recorder) FinishSuite(res *engine.SuiteResult, completion Completion, m
 	errs = append(errs, r.writeResults(res, func() ([]byte, error) { return RenderSuiteJUnit(res) }))
 	m := r.baseManifest(completion, meta)
 	m.Kind, m.RunID, m.Suite = RecordSuite, res.RunID, res.Suite
+	m.ResumedFrom = res.ResumedFrom
 	m.Started, m.Ended, m.Status = res.Started.UTC(), res.Ended.UTC(), string(res.Status)
 	m.Cases = []ManifestCase{}
 	for _, c := range res.Cases {

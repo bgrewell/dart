@@ -219,7 +219,7 @@ func TestResumeRefusals(t *testing.T) {
 		{"no environment", []string{p, "--resume", first + "#base"}, "--resume needs --env", false, true},
 		{"another environment", []string{p, "--env", otherEnv, "--resume", first + "#base"}, "it was taken against environment lab, not other", false, false},
 		{"no such checkpoint", []string{p, "--env", envFile, "--resume", first + "#nope"}, "took no checkpoint nope (it took base)", false, false},
-		{"no record", []string{p, "--env", envFile, "--resume", filepath.Join(dir, "missing") + "#base"}, "took no checkpoint", false, false},
+		{"no record", []string{p, "--env", envFile, "--resume", filepath.Join(dir, "missing") + "#base"}, "no run record at " + filepath.Join(dir, "missing"), false, false},
 		{"the snapshot is gone", []string{p, "--env", envFile, "--resume", first + "#base"}, `has no snapshot "base"`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -15,9 +15,11 @@ import (
 // the main steps. It refuses, with every reason, a state saved by
 // another procedure, a checkpoint the procedure no longer has where it
 // had it, a step up to the checkpoint whose definition has changed, an
-// input that differs, and a later step that needs an output the
-// checkpoint could not save because it held a secret.
-func ResumeIndex(plan *Plan, st *CheckpointState, inputs map[string]any) (int, error) {
+// input that differs, an env or os value an earlier step refers to that
+// differs, and a later step that needs an output the checkpoint could not
+// save because it held a secret.
+func ResumeIndex(plan *Plan, st *CheckpointState, r *Resolver, red *Redactor) (int, error) {
+	inputs := r.Inputs
 	proc := plan.Procedure
 	if st.Procedure != proc.ID {
 		return -1, fmt.Errorf("checkpoint %s was taken by procedure %s, not %s", st.Name, st.Procedure, proc.ID)
@@ -42,6 +44,10 @@ func ResumeIndex(plan *Plan, st *CheckpointState, inputs map[string]any) (int, e
 	}
 	errs = append(errs, changedSteps(st.Steps, digests)...)
 	errs = append(errs, changedInputs(proc, st, inputs)...)
+	if len(errs) == 0 {
+		// Only worth comparing when the steps are the same
+		errs = append(errs, changedValues(st, r, red)...)
+	}
 	errs = append(errs, unrecordedOutputs(plan, index, st.Unrecorded)...)
 	if len(errs) > 0 {
 		return -1, errors.Join(errs...)
@@ -99,6 +105,25 @@ func changedInputs(proc *procedure.Procedure, st *CheckpointState, inputs map[st
 	return errs
 }
 
+// changedValues compares the env and os values the steps up to the
+// checkpoint referred to, as saved and as they are now.
+func changedValues(st *CheckpointState, r *Resolver, red *Redactor) []error {
+	var errs []error
+	for _, saved := range st.Values {
+		now := digestValue(saved.Ref, saved.Step, r, red)
+		switch {
+		case now.Digest == saved.Digest:
+		case saved.Secret != now.Secret && now.Secret:
+			errs = append(errs, fmt.Errorf("step %s used %s, which holds a secret now and did not when checkpoint %s was taken", saved.Step, saved.Ref, st.Name))
+		case saved.Secret != now.Secret:
+			errs = append(errs, fmt.Errorf("step %s used %s, which held a secret when checkpoint %s was taken and does not now", saved.Step, saved.Ref, st.Name))
+		default:
+			errs = append(errs, fmt.Errorf("step %s used %s, which has changed since checkpoint %s was taken", saved.Step, saved.Ref, st.Name))
+		}
+	}
+	return errs
+}
+
 // unrecordedOutputs reports the steps after the checkpoint, and the
 // outcomes' then: steps and assertions, that refer to an output the
 // checkpoint could not save.
@@ -136,6 +161,17 @@ func unrecordedOutputs(plan *Plan, index int, unrecorded []string) []error {
 // without the steps. prefix.
 func stepRefs(v any) []string {
 	var out []string
+	for _, ref := range templateRefs(v) {
+		if rest, ok := strings.CutPrefix(ref, "steps."); ok {
+			out = append(out, rest)
+		}
+	}
+	return out
+}
+
+// templateRefs lists the references in v's strings, in order.
+func templateRefs(v any) []string {
+	var out []string
 	switch t := v.(type) {
 	case string:
 		if !strings.Contains(t, "{{") {
@@ -146,17 +182,17 @@ func stepRefs(v any) []string {
 			return nil
 		}
 		for _, p := range parts {
-			if ref, ok := strings.CutPrefix(p.Ref, "steps."); ok && p.IsRef {
-				out = append(out, ref)
+			if p.IsRef {
+				out = append(out, p.Ref)
 			}
 		}
 	case map[string]any:
 		for _, k := range sortedKeys(t) {
-			out = append(out, stepRefs(t[k])...)
+			out = append(out, templateRefs(t[k])...)
 		}
 	case []any:
 		for _, e := range t {
-			out = append(out, stepRefs(e)...)
+			out = append(out, templateRefs(e)...)
 		}
 	}
 	return out

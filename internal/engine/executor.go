@@ -306,7 +306,9 @@ func (e *Executor) resumed(res *RunResult, ps *PlanStep, skipped bool) {
 		e.skip(res, ps)
 		return
 	}
-	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: StepResumed}
+	// Its outputs are the run's it resumed from, as the checkpoint saved
+	// them, redacted
+	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: StepResumed, Outputs: e.resume.Outputs[ps.Step.ID]}
 	res.Steps = append(res.Steps, sr)
 	e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status)})
 	e.notifyFinished(sr)

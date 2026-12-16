@@ -158,7 +158,7 @@ func TestResumeIndex(t *testing.T) {
 		st.Unrecorded = nil
 		return st
 	}
-	i, err := ResumeIndex(plan, state(), inputs)
+	i, err := ResumeIndex(plan, state(), &Resolver{Inputs: inputs}, &Redactor{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, i)
 
@@ -198,14 +198,14 @@ func TestResumeIndex(t *testing.T) {
 			if tc.inputs != nil {
 				in = tc.inputs
 			}
-			_, err := ResumeIndex(p, st, in)
+			_, err := ResumeIndex(p, st, &Resolver{Inputs: in}, &Redactor{})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
 	st := state()
 	st.Unrecorded = []string{"one.token"}
-	_, err = ResumeIndex(plan, st, inputs)
+	_, err = ResumeIndex(plan, st, &Resolver{Inputs: inputs}, &Redactor{})
 	assert.NoError(t, err, "an unsaved output nothing later needs")
 }
 

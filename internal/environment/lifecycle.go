@@ -217,6 +217,7 @@ func (l *Lifecycle) resumeOptions(node string) ifaces.ResumeOptions {
 		Snapshot:         l.resume.Name,
 		Stateful:         l.resume.Stateful,
 		LaterCheckpoints: l.resume.LaterCheckpoints,
+		Owner:            l.resume.Owner,
 		Note: func(message string) {
 			l.report.PrintNote(fmt.Sprintf("%s: %s", node, message))
 		},

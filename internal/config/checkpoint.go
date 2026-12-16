@@ -124,6 +124,9 @@ type ResumePoint struct {
 	// LaterCheckpoints are the names of the checkpoints after this one in
 	// setup order.
 	LaterCheckpoints []string
+	// Owner is what the checkpoints belong to, for messages: "procedure"
+	// for a procedure's; empty means a legacy suite's.
+	Owner string
 }
 
 // FindResumePoint locates the checkpoint called name in expanded setup

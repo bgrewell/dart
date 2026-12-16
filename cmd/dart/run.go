@@ -659,6 +659,11 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 		// executor does not see
 		if s.environment != nil {
 			st.Environment = s.environment.env.ID()
+			nodes, err := environment.NodeDigests(s.environment.doc.Environment, st.Nodes)
+			if err != nil {
+				return err
+			}
+			st.NodeDefinitions = nodes
 		}
 		return rec.WriteCheckpoint(st)
 	}))

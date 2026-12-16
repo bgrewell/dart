@@ -8,6 +8,7 @@ import (
 
 	"github.com/bgrewell/dart/internal/config"
 	"github.com/bgrewell/dart/internal/engine"
+	"github.com/bgrewell/dart/internal/environment"
 	"github.com/bgrewell/dart/internal/runrecord"
 )
 
@@ -61,8 +62,11 @@ func planResume(req runRequest, resolver *engine.Resolver) (*engine.Resume, []st
 		}
 		return nil, nil, fmt.Errorf("cannot resume from checkpoint %s: it was taken against %s, not %s", st.Name, was, envID)
 	}
-	index, err := engine.ResumeIndex(req.plan, st, resolver.Inputs)
+	index, err := engine.ResumeIndex(req.plan, st, resolver, req.redactor)
 	if err != nil {
+		return nil, nil, fmt.Errorf("cannot resume from checkpoint %s of %s: %w", st.Name, ref.dir, err)
+	}
+	if err := changedNodes(req.environment, st); err != nil {
 		return nil, nil, fmt.Errorf("cannot resume from checkpoint %s of %s: %w", st.Name, ref.dir, err)
 	}
 	// The snapshots are checked last: it reaches the nodes' hosts
@@ -73,7 +77,7 @@ func planResume(req runRequest, resolver *engine.Resolver) (*engine.Resume, []st
 		}
 	}
 	env := req.environment.env
-	env.ResumeFrom(&config.ResumePoint{Name: st.Name, Stateful: st.Stateful, Nodes: st.Nodes, LaterCheckpoints: later})
+	env.ResumeFrom(&config.ResumePoint{Name: st.Name, Stateful: st.Stateful, Nodes: st.Nodes, LaterCheckpoints: later, Owner: "procedure"})
 	if err := env.CheckResume(); err != nil {
 		return nil, nil, err
 	}
@@ -91,6 +95,30 @@ func planResume(req runRequest, resolver *engine.Resolver) (*engine.Resume, []st
 		Outputs:     st.Outputs,
 		Observation: engine.CheckpointObservation(st.Name, st.Nodes, st.Stateful),
 	}, warnings, nil
+}
+
+// changedNodes refuses a resume when a checkpointed node's definition in
+// the environment is not what it was when the checkpoint was taken: the
+// snapshot would bring back the old instance, settings and all, beside
+// nodes set up from the new definition. Other nodes may change freely.
+func changedNodes(pe *procEnvironment, st *engine.CheckpointState) error {
+	now, err := environment.NodeDigests(pe.doc.Environment, st.Nodes)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range st.Nodes {
+		was := st.NodeDefinitions[name]
+		if was == nil {
+			errs = append(errs, fmt.Errorf("checkpoint %s holds no definition of node %s to compare", st.Name, name))
+			continue
+		}
+		if was.Digest != now[name].Digest {
+			errs = append(errs, fmt.Errorf("node %s's definition in environment %s has changed since checkpoint %s was taken (%s)",
+				name, pe.env.ID(), st.Name, environment.DescribeChange(was, now[name])))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func containsString(list []string, s string) bool {

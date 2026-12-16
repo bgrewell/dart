@@ -82,6 +82,9 @@ type ResumedFrom struct {
 	Checkpoint string `json:"checkpoint"`
 	// Step is the checkpoint's step: the run went on from the step after.
 	Step string `json:"step"`
+	// Case is the suite's case that resumed, in a suite's result; empty
+	// in a procedure's.
+	Case string `json:"case,omitempty"`
 }
 
 // Counts returns how many steps ended with each status.

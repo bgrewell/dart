@@ -68,6 +68,31 @@ type CheckpointState struct {
 	// Later are the checkpoints after this one, whose snapshots a resumed
 	// run may replace.
 	Later []string `json:"later_checkpoints,omitempty"`
+	// Values are the env and os values the steps up to the checkpoint
+	// refer to, each with the first step that does and its digest.
+	Values []ValueDigest `json:"values,omitempty"`
+	// NodeDefinitions are the digests of the checkpointed nodes'
+	// definitions in the environment, by node.
+	NodeDefinitions map[string]*NodeDigest `json:"node_definitions,omitempty"`
+}
+
+// ValueDigest is an env or os value a step refers to, and its digest: of
+// the value, or, for one that holds a secret, of the reference alone, so
+// a secret's value never reaches the record.
+type ValueDigest struct {
+	Ref    string `json:"ref"`
+	Step   string `json:"step"`
+	Digest string `json:"digest"`
+	// Secret is set when the value held a secret, so only its reference
+	// was hashed.
+	Secret bool `json:"secret,omitempty"`
+}
+
+// NodeDigest is the digest of a node's definition in its environment,
+// and of each of its parts, such as options.image, to say what changed.
+type NodeDigest struct {
+	Digest string            `json:"digest"`
+	Parts  map[string]string `json:"parts,omitempty"`
 }
 
 // StepDigest is a step and the digest of its definition.
@@ -207,6 +232,7 @@ func (e *Executor) checkpointState(plan *Plan, index int, nodes []string) (*Chec
 	}
 	st.Steps = steps
 	st.Inputs, st.SecretInputs = DigestInputs(plan.Procedure, e.resolver.Inputs)
+	st.Values = DigestValues(plan, index, e.resolver, e.redactor)
 	for _, p := range plan.Steps[:index] {
 		raw := e.resolver.outputs[p.Step.ID]
 		if len(raw) == 0 {
@@ -228,6 +254,42 @@ func (e *Executor) checkpointState(plan *Plan, index int, nodes []string) (*Chec
 		}
 	}
 	return st, nil
+}
+
+// DigestValues returns the digests of the env and os values the plan's
+// main steps up to and including the one at index refer to, in the order
+// they are first referred to. A node fact, env.nodes.*, is the node's
+// own, not the definition's, and is left out. A value that cannot be
+// resolved is hashed as unset; one that holds a secret, as its reference.
+func DigestValues(plan *Plan, index int, r *Resolver, red *Redactor) []ValueDigest {
+	var out []ValueDigest
+	seen := map[string]bool{}
+	for _, ps := range plan.Steps[:index+1] {
+		for _, ref := range templateRefs(ps.Step.Definition()) {
+			ns, rest, _ := strings.Cut(ref, ".")
+			if (ns != "env" && ns != "os") || seen[ref] || strings.HasPrefix(rest, procedure.ReservedEnvValue+".") {
+				continue
+			}
+			seen[ref] = true
+			out = append(out, digestValue(ref, ps.Step.ID, r, red))
+		}
+	}
+	return out
+}
+
+func digestValue(ref, step string, r *Resolver, red *Redactor) ValueDigest {
+	d := ValueDigest{Ref: ref, Step: step}
+	v, err := r.lookup(ref)
+	payload := "value:" + text(v)
+	switch {
+	case err != nil:
+		payload = "unset"
+	case red.String(text(v)) != text(v):
+		d.Secret, payload = true, "secret:"+ref
+	}
+	sum := sha256.Sum256([]byte(payload))
+	d.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	return d
 }
 
 // DigestSteps returns the digests of the plan's main steps up to and
