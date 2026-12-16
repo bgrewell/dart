@@ -47,6 +47,11 @@ Flags:
   --secrets file           a YAML file of secrets for {{secret.name}}; a
                            secret not in it is read from DART_SECRET_<NAME>
   --path dir               where to find procedures and suites (default .)
+  --resume dir[#name]      resume the one case --case names after its
+                           checkpoint name (default: its last), from the
+                           suite run recorded in dir (or that case's own
+                           record), against the same --env; as dart run
+                           --resume does. Needs exactly one --case
   --artifacts-dir dir      the suite's run record directory, which must be
                            new or empty (default dart-artifacts/<run id>);
                            each case is recorded under cases/<case id>
@@ -89,6 +94,7 @@ type testFlags struct {
 	target       string
 	envRef       string
 	cleanup      string
+	resume       string
 }
 
 // refusedFlag is a flag dart test knows but does not take.
@@ -117,6 +123,7 @@ func parseTestFlags(args []string) (*testFlags, error) {
 	fs.StringVar(&f.secrets, "secrets", "", "")
 	fs.StringVar(&f.envRef, "env", "", "")
 	fs.StringVar(&f.cleanup, "cleanup", "", "")
+	fs.StringVar(&f.resume, "resume", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
 	fs.StringVar(&f.artifactsDir, "artifacts-dir", "", "")
 	fs.StringVar(&f.format, "format", "text", "")
@@ -144,6 +151,9 @@ func parseTestFlags(args []string) (*testFlags, error) {
 		return nil, fmt.Errorf("unknown format %q: use text or json", f.format)
 	case f.color != "auto" && f.color != "always" && f.color != "never":
 		return nil, fmt.Errorf("unknown color mode %q: use auto, always or never", f.color)
+	}
+	if f.resume != "" && len(f.cases) != 1 {
+		return nil, errors.New("--resume resumes one case: name it with --case <case id>")
 	}
 	f.target = positional[0]
 	return f, nil
@@ -174,6 +184,13 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		return exitcode.Usage
 	}
 
+	resume, err := parseResume(f.resume)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	if resume != nil && f.envRef == "" {
+		return usageErr("--resume needs --env: a checkpoint restores the environment's nodes")
+	}
 	pe, envIssues, err := environmentFlags(f.envRef, f.cleanup, f.path, env)
 	if err != nil {
 		return usageErr("%v", err)
@@ -285,8 +302,21 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		st.resolver.Nodes = pe.env
 	}
 	inputs, inputsErr := resolveCaseInputs(st.resolver, cases)
-	if err := errors.Join(secretsErr, envErr, inputsErr); err != nil {
+	err = errors.Join(secretsErr, envErr, inputsErr)
+	// A resumed case is checked before the environment is set up, which
+	// restores its checkpoint
+	if err == nil && resume != nil {
+		err = st.planResume(cases[0], inputs[0], resume)
+	}
+	if err != nil {
 		msg := redactor.String(err.Error())
+		if pe != nil {
+			// Nothing was set up, but checking a resume connects to the
+			// nodes' hosts: those connections are closed
+			if _, closeErr := pe.env.Cleanup(); closeErr != nil {
+				_, _ = fmt.Fprintf(stderr, "dart test: %s\n", redactor.String(closeErr.Error()))
+			}
+		}
 		_, _ = fmt.Fprintf(stderr, "dart test: %s\nnothing ran; the refused suite is recorded in %s\n", strings.ReplaceAll(msg, "\n", "\ndart test: "), dir)
 		res := st.result(cases, time.Now())
 		res.Status, res.Error = engine.RunError, msg
@@ -326,6 +356,37 @@ type suiteRun struct {
 	environment *procEnvironment
 	// cleanup cleans the environment up, once
 	cleanup func()
+	// resumed is where the one case resumes; nil runs it from the start
+	resumed *engine.Resume
+}
+
+// planResume checks the case can resume from the checkpoint ref names,
+// as dart run --resume does, and sets the environment to restore it. ref
+// may name the suite's record, whose cases/<case id> holds the case's,
+// or the case's own record.
+func (st *suiteRun) planResume(sc *suiteCase, inputs [2][]string, ref *resumeRef) error {
+	r := *ref
+	if info, err := os.Stat(filepath.Join(r.dir, runrecord.CasesDir, sc.c.ID)); err == nil && info.IsDir() {
+		r.dir = filepath.Join(r.dir, runrecord.CasesDir, sc.c.ID)
+	}
+	given := map[string]string{}
+	for j, name := range inputs[0] {
+		given[name] = inputs[1][j]
+	}
+	bound, err := engine.BindInputs(sc.doc.Procedure, given, st.redactor)
+	if err != nil {
+		return err
+	}
+	resolver := &engine.Resolver{Inputs: bound, Env: st.resolver.Env, LookupOS: st.resolver.LookupOS, Secrets: st.resolver.Secrets, Redactor: st.redactor}
+	resumed, warnings, err := planResume(runRequest{plan: sc.plan, reg: st.reg, environment: st.environment, resume: &r, redactor: st.redactor}, resolver)
+	if err != nil {
+		return fmt.Errorf("case %s: %w", sc.c.ID, err)
+	}
+	for _, w := range warnings {
+		_, _ = fmt.Fprintf(st.stderr, "warning: case %s: %s\n", sc.c.ID, w) // best effort: shown, not recorded
+	}
+	st.resumed = resumed
+	return nil
 }
 
 // result is the suite's result with every case not yet run.
@@ -360,6 +421,11 @@ func (st *suiteRun) finish(res *engine.SuiteResult, completion runrecord.Complet
 func (st *suiteRun) run(ctx context.Context, cases []*suiteCase, inputs [][2][]string) int {
 	f := st.flags
 	res := st.result(cases, time.Now())
+	if st.resumed != nil {
+		from := st.resumed.From
+		from.Case = cases[0].c.ID
+		res.ResumedFrom = &from
+	}
 	st.secretNames = map[string]bool{}
 	var out *runPrinter
 	if f.format == "text" {
@@ -479,6 +545,7 @@ func (st *suiteRun) runCase(ctx context.Context, sc *suiteCase, cr *engine.CaseR
 		inputs: inputs, env: st.resolver.Env, secrets: st.secrets,
 		lookupOS: st.env.lookupEnv, dir: filepath.Join(st.rec.Dir(), runrecord.CasesDir, sc.c.ID),
 		redactor: st.redactor, warn: st.stderr, environment: st.environment, sharedEnv: true, browser: st.browser,
+		resumed: st.resumed,
 	})
 	if prep.setup != nil {
 		for _, n := range prep.setup.resolver.SecretNames() {

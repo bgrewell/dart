@@ -22,6 +22,10 @@ type Options struct {
 	// Environment is the ID of the environment the nodes come from, for
 	// messages; empty when the run has none.
 	Environment string
+	// NodeTypes are the types of the environment's nodes, by name, so
+	// pre-flight can refuse a checkpoint on a node that cannot take
+	// snapshots; a node not in it is not checked.
+	NodeTypes map[string]string
 	// Transport, when set, carries http.request's requests, for tests.
 	Transport http.RoundTripper
 	// KillGrace is how long a timed-out command has between SIGTERM and
@@ -54,7 +58,7 @@ func Register(reg *engine.Registry, opts Options) error {
 		sleep = sleepContext
 	}
 	t := targets{nodes: opts.Nodes, env: opts.Environment}
-	for _, a := range []engine.Action{cliExec(t, k), httpRequest(opts.Transport), scriptRun(t, k, sleep), manualConfirm(opts.Confirmer, now)} {
+	for _, a := range []engine.Action{cliExec(t, k), httpRequest(opts.Transport), scriptRun(t, k, sleep), manualConfirm(opts.Confirmer, now), checkpointTake(t, opts.NodeTypes)} {
 		if err := reg.AddAction(a); err != nil {
 			return err
 		}

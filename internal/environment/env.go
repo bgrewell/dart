@@ -48,12 +48,16 @@ type Env struct {
 	targets map[string]ifaces.Node
 	types   map[string]string
 
-	mu     sync.Mutex
-	built  map[string]ifaces.Node
-	lc     *Lifecycle
-	facts  facts.FactStore
-	isUp   bool
-	closed bool
+	// resume is the checkpoint the run resumes from; nil sets up fresh.
+	resume *config.ResumePoint
+
+	mu        sync.Mutex
+	built     map[string]ifaces.Node
+	platforms []ifaces.PlatformManager
+	lc        *Lifecycle
+	facts     facts.FactStore
+	isUp      bool
+	closed    bool
 }
 
 // EnvOption configures an Env.
@@ -95,6 +99,55 @@ func NewEnv(id string, cfg *config.Configuration, opts ...EnvOption) *Env {
 
 // ID names the environment.
 func (e *Env) ID() string { return e.id }
+
+// ResumeFrom makes Setup resume from a checkpoint, as a legacy suite's
+// --resume does: the checkpoint's nodes are restored from its snapshots
+// rather than set up, the platforms an earlier run left are adopted, and
+// every other node is recreated. Call it before CheckResume and Setup.
+func (e *Env) ResumeFrom(point *config.ResumePoint) { e.resume = point }
+
+// NodeTypes are the types of the environment's own nodes, by name.
+func (e *Env) NodeTypes() map[string]string {
+	out := make(map[string]string, len(e.types))
+	for k, v := range e.types {
+		out[k] = v
+	}
+	return out
+}
+
+// CheckResume checks, without changing anything, that Setup can resume
+// from the checkpoint ResumeFrom gave: each of its nodes still exists
+// and has the checkpoint's snapshot. It constructs the nodes, which
+// Setup then uses. Without a checkpoint it does nothing.
+func (e *Env) CheckResume() error {
+	if e.resume == nil {
+		return nil
+	}
+	nodes, platforms, err := e.nodes()
+	if err != nil {
+		return err
+	}
+	lc := New(nodes, OrderedNodeNames(nodes, e.cfg.Nodes), platforms, WithResume(e.resume))
+	return lc.CheckResume()
+}
+
+// nodes constructs the nodes and platforms, once.
+func (e *Env) nodes() (map[string]ifaces.Node, []ifaces.PlatformManager, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.built != nil {
+		return e.built, e.platforms, nil
+	}
+	nodes, platforms, err := e.build(e.cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	e.built, e.platforms = nodes, platforms
+	for name, n := range nodes {
+		e.targets[name] = n
+	}
+	return nodes, platforms, nil
+}
 
 // CleanupMode is how much Cleanup removes.
 func (e *Env) CleanupMode() string {
@@ -169,19 +222,18 @@ func (e *Env) Setup(ctx context.Context) (*engine.EnvironmentStage, error) {
 	if err := ctx.Err(); err != nil {
 		return st, err
 	}
-	nodes, platforms, err := e.build(e.cfg)
+	nodes, platforms, err := e.nodes()
 	if err != nil {
 		return st, err
 	}
-	e.mu.Lock()
-	e.built = nodes
-	for name, n := range nodes {
-		e.targets[name] = n
-	}
-	e.mu.Unlock()
 	e.lc = New(nodes, OrderedNodeNames(nodes, e.cfg.Nodes), platforms,
-		WithCleanup(CleanupMode(e.CleanupMode())), WithReporter(rec), WithContext(ctx))
+		WithCleanup(CleanupMode(e.CleanupMode())), WithReporter(rec), WithContext(ctx), WithResume(e.resume))
 	if err := e.lc.SetupPlatforms(); err != nil {
+		return st, err
+	}
+	// Checked again now the platforms are up, as legacy suites do, in
+	// case a snapshot went between pre-flight and here
+	if err := e.lc.CheckResume(); err != nil {
 		return st, err
 	}
 	if err := e.lc.SetupNodes(); err != nil {
@@ -215,7 +267,15 @@ func (e *Env) Cleanup() (*engine.EnvironmentStage, error) {
 	e.closed, e.isUp = true, false
 	e.mu.Unlock()
 	if e.lc == nil {
-		return st, nil
+		// Never set up, though CheckResume may have built the nodes:
+		// their connections are closed
+		var errs []error
+		for _, name := range OrderedNodeNames(e.built, e.cfg.Nodes) {
+			if err := e.built[name].Close(); err != nil {
+				errs = append(errs, fmt.Errorf("closing node %s: %w", name, err))
+			}
+		}
+		return st, errors.Join(errs...)
 	}
 	rec := &recorder{}
 	l := e.lc

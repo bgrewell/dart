@@ -252,6 +252,7 @@
         "action": { "$ref": "#/$defs/call" },
         "manual": { "$ref": "#/$defs/manual" },
         "script": { "$ref": "#/$defs/script" },
+        "checkpoint": { "$ref": "#/$defs/checkpoint" },
         "assert": { "$ref": "#/$defs/calls" },
         "decide": { "$ref": "#/$defs/decide" },
         "outputs": {
@@ -306,13 +307,14 @@
       "oneOf": [
         { "required": ["action"] },
         { "required": ["manual"] },
-        { "required": ["script"] }
+        { "required": ["script"] },
+        { "required": ["checkpoint"] }
       ]
     },
     "thenStep": {
-      "description": "A step of an outcome's then: list, which cannot decide.",
+      "description": "A step of an outcome's then: list, which cannot decide or be a checkpoint.",
       "$ref": "#/$defs/step",
-      "not": { "required": ["decide"] }
+      "not": { "anyOf": [{ "required": ["decide"] }, { "required": ["checkpoint"] }] }
     },
     "decide": {
       "oneOf": [
@@ -360,6 +362,22 @@
         },
         "mutates": { "type": "boolean" },
         "destructive": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "checkpoint": {
+      "type": "object",
+      "description": "Snapshots the environment's nodes under name, so dart run --resume <record>#<name> can restore them and go on from the next step. Main steps only; a checkpoint step takes no assert, decide, outputs or capture.",
+      "required": ["name", "nodes"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$", "description": "The snapshots' name, unique in the procedure; a literal, not a reference." },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1, "not": { "const": "local" } },
+          "description": "The environment's nodes to snapshot, by literal name; their type must support snapshots (lxd, lxd-vm)."
+        },
+        "stateful": { "type": "boolean", "description": "Snapshot memory as well as disk (default false: the guest's filesystems are flushed first)." }
       },
       "additionalProperties": false
     },

@@ -31,6 +31,10 @@ const (
 	// StepBlocked: a manual step nobody confirmed, because the run is
 	// not interactive or no answer came in time. The run is incomplete.
 	StepBlocked StepStatus = "blocked"
+	// StepResumed: a step before the checkpoint a run resumed from. It
+	// did not run in this run: the run it resumed from ran it, and its
+	// outputs are that run's.
+	StepResumed StepStatus = "resumed"
 )
 
 // RunResult is the result of running a procedure. Every string in it has
@@ -62,9 +66,25 @@ type RunResult struct {
 	Sessions []*SessionResult `json:"sessions,omitempty"`
 	// RunDir is the run record's directory, when the run keeps one.
 	RunDir string `json:"run_dir,omitempty"`
+	// ResumedFrom is the run this one resumed from, and at which
+	// checkpoint; nil for a run from the start.
+	ResumedFrom *ResumedFrom `json:"resumed_from,omitempty"`
 	// Interrupted is set when the run stopped on an internal error rather
 	// than ending on its own.
 	Interrupted bool `json:"-"`
+}
+
+// ResumedFrom is the run a resumed run resumed from.
+type ResumedFrom struct {
+	RunID string `json:"run_id"`
+	// Record is the directory of that run's record.
+	Record     string `json:"record"`
+	Checkpoint string `json:"checkpoint"`
+	// Step is the checkpoint's step: the run went on from the step after.
+	Step string `json:"step"`
+	// Case is the suite's case that resumed, in a suite's result; empty
+	// in a procedure's.
+	Case string `json:"case,omitempty"`
 }
 
 // Counts returns how many steps ended with each status.

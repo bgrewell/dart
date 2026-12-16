@@ -102,6 +102,7 @@ type procValidator struct {
 
 func (v *procValidator) validate() {
 	v.scripts()
+	v.checkpoints()
 	v.stepIDs()
 	v.outcomes()
 	v.decisions()

@@ -1,0 +1,11 @@
+version: 1
+kind: procedure
+id: p
+title: P
+outcomes:
+  ok: { default: true }
+  other:
+    then:
+      - { id: t, title: T, checkpoint: { name: base, nodes: [app] } }
+steps:
+  - { id: a, title: A, action: { type: cli.exec, command: "true" } }

@@ -22,7 +22,7 @@ type invalidCase struct {
 
 var invalidCases = []invalidCase{
 	{"answer-not-in-decide.yaml", 16, `answer "off" of step "boot" maps to outcome "no-power", which the step's decide does not list`, false},
-	{"assert-only-step.yaml", 6, `step "check" needs one of action, manual or script`, true},
+	{"assert-only-step.yaml", 6, `step "check" needs one of action, manual, script or checkpoint`, true},
 	{"bad-duration.yaml", 6, `defaults.decide_timeout "15" has no unit`, true},
 	{"bad-id.yaml", 3, `id "Deployments.Create" must be lowercase`, true},
 	{"decide-default.yaml", 9, `names the default outcome "success"`, false},

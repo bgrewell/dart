@@ -31,6 +31,32 @@ type Executor struct {
 	env Environment
 	// sessions are the run's sessions, while it runs.
 	sessions *sessionSet
+	// saveCheckpoint saves the run's state at a checkpoint; nil saves
+	// nothing.
+	saveCheckpoint func(*CheckpointState) error
+	// resume is the checkpoint the run resumes from; nil runs from the
+	// first step.
+	resume *Resume
+}
+
+// Resume is where a run resumes: after the checkpoint step at Index of
+// the main steps, with the outputs the run it resumes from saved there.
+type Resume struct {
+	From  ResumedFrom
+	Index int
+	// Outputs are the earlier steps' outputs, by step.
+	Outputs map[string]map[string]any
+	// Observation is the checkpoint step's, for the default outcome's
+	// final check when the checkpoint is the last main step.
+	Observation *Observation
+}
+
+// WithResume makes the run resume after a checkpoint: the main steps up
+// to and including it are recorded as resumed, not run, and their
+// outputs are the ones given. The environment must have restored the
+// checkpoint's snapshots.
+func WithResume(r *Resume) ExecutorOption {
+	return func(e *Executor) { e.resume = r }
 }
 
 // ExecutorOption configures an Executor.
@@ -170,6 +196,9 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 			return nil
 		}
 		sr, obs, p := e.runStepSafely(ctx, ps)
+		if !p && sr.Status == StepPassed && ps.Step.Checkpoint != nil {
+			e.save(plan, ps, sr)
+		}
 		if !p {
 			e.stepEvidence(ctx, ps, sr, obs)
 		}
@@ -181,7 +210,17 @@ func (e *Executor) Run(ctx context.Context, plan *Plan) *RunResult {
 		last = obs
 		return sr
 	}
-	for _, ps := range plan.Steps {
+	main := plan.Steps
+	if r := e.resume; r != nil {
+		res.ResumedFrom = &r.From
+		main = plan.Steps[r.Index+1:]
+		for _, ps := range plan.Steps[:r.Index+1] {
+			e.resolver.SetOutputs(ps.Step.ID, r.Outputs[ps.Step.ID])
+			e.resumed(res, ps, stopped)
+		}
+		last = r.Observation
+	}
+	for _, ps := range main {
 		sr := run(ps)
 		if sr == nil {
 			continue
@@ -258,6 +297,48 @@ func (e *Executor) skip(res *RunResult, ps *PlanStep) {
 	res.Steps = append(res.Steps, sr)
 	e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status), Outcome: sr.Outcome})
 	e.notifyFinished(sr)
+}
+
+// resumed records a step before the checkpoint a run resumes from:
+// skipped, when the environment could not be set up, as every step is.
+func (e *Executor) resumed(res *RunResult, ps *PlanStep, skipped bool) {
+	if skipped {
+		e.skip(res, ps)
+		return
+	}
+	// Its outputs are the run's it resumed from, as the checkpoint saved
+	// them, redacted
+	sr := &StepResult{ID: ps.Step.ID, Title: ps.Step.Title, Status: StepResumed, Outputs: e.resume.Outputs[ps.Step.ID]}
+	res.Steps = append(res.Steps, sr)
+	e.emit(Event{Type: EventStepFinished, Step: sr.ID, Status: string(sr.Status)})
+	e.notifyFinished(sr)
+}
+
+// save saves the run's state at the checkpoint step ps, whose snapshots
+// are taken; a state that cannot be saved is the step's error, as a
+// later run could not resume from it.
+func (e *Executor) save(plan *Plan, ps *PlanStep, sr *StepResult) {
+	if e.saveCheckpoint == nil {
+		return
+	}
+	index := -1
+	for i, p := range plan.Steps {
+		if p == ps {
+			index = i
+		}
+	}
+	nodes := make([]string, 0, len(ps.Step.Checkpoint.Nodes))
+	for _, n := range ps.Step.Checkpoint.Nodes {
+		nodes = append(nodes, n.Value)
+	}
+	st, err := e.checkpointState(plan, index, nodes)
+	if err == nil {
+		err = e.saveCheckpoint(st)
+	}
+	if err != nil {
+		sr.Status = StepError
+		sr.Error = e.redactor.String(fmt.Sprintf("the snapshots are taken, but the checkpoint's state could not be saved: %v", err))
+	}
 }
 
 // finish records a step that ran.

@@ -30,7 +30,10 @@ type SuiteResult struct {
 	// Environment is how the suite's environment was set up, once for
 	// every case, and cleaned up; nil when it has none.
 	Environment *EnvironmentResult `json:"environment,omitempty"`
-	RunDir      string             `json:"run_dir,omitempty"`
+	// ResumedFrom is the run the suite's one case resumed from, naming
+	// the case; nil when no case resumed.
+	ResumedFrom *ResumedFrom `json:"resumed_from,omitempty"`
+	RunDir      string       `json:"run_dir,omitempty"`
 }
 
 // CaseResult is how one case of a suite went.

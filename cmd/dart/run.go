@@ -141,6 +141,7 @@ type runFlags struct {
 	verbose         bool
 	target          string
 	envRef, cleanup string
+	resume          string
 	// The manual step flags
 	nonInteractive bool
 	operator       string
@@ -156,6 +157,7 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.Var(&f.env, "env-value", "")
 	fs.StringVar(&f.envRef, "env", "", "")
 	fs.StringVar(&f.cleanup, "cleanup", "", "")
+	fs.StringVar(&f.resume, "resume", "", "")
 	fs.StringVar(&f.secrets, "secrets", "", "")
 	fs.StringVar(&f.expectOutcome, "expect-outcome", "", "")
 	fs.StringVar(&f.path, "path", ".", "")
@@ -213,6 +215,13 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if f.answers != "" && !f.allowAgent {
 		return usageErr("an agent cannot confirm manual steps unless --allow-agent-confirmation is set")
 	}
+	resume, err := parseResume(f.resume)
+	if err != nil {
+		return usageErr("%v", err)
+	}
+	if resume != nil && f.envRef == "" {
+		return usageErr("--resume needs --env: a checkpoint restores the environment's nodes")
+	}
 	redactor := &engine.Redactor{}
 	confirmer, answers, err := newConfirmer(f, env, stdout, stderr, redactor)
 	if err != nil {
@@ -263,6 +272,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		doc: doc, contributors: contributors, plan: plan, reg: reg,
 		inputs: f.inputs.values, env: f.env.values, secrets: secrets, secretsErr: secretsErr,
 		lookupOS: env.lookupEnv, dir: f.artifactsDir, redactor: redactor, warn: stderr, environment: pe, browser: host,
+		resume: resume,
 	})
 	switch {
 	case prep.dirErr != nil:
@@ -404,6 +414,12 @@ type runRequest struct {
 	sharedEnv bool
 	// browser gives the run its browser helper; nil when it has none
 	browser *browserHost
+	// resume is the checkpoint the run resumes from; nil runs from the
+	// first step
+	resume *resumeRef
+	// resumed is a resume already planned, as by a suite before it sets
+	// its environment up; it wins over resume
+	resumed *engine.Resume
 }
 
 // preparedRun is a run ready to start, or why it cannot.
@@ -460,6 +476,21 @@ func prepareRun(req runRequest) preparedRun {
 	}
 	setup := &runSetup{doc: req.doc, contributors: contributors, plan: req.plan, resolver: resolver, redactor: req.redactor, rec: rec, meta: meta, runID: runID, environment: req.environment, shared: req.sharedEnv, browser: req.browser, warn: req.warn}
 	err = errors.Join(inputErr, req.secretsErr, envErr, engine.Preflight(proc, req.reg, resolver))
+	// A resume is checked once everything else passes, as its last check
+	// reaches the nodes' hosts
+	switch {
+	case err != nil:
+	case req.resumed != nil:
+		setup.resume = req.resumed
+	case req.resume != nil:
+		var warnings []string
+		setup.resume, warnings, err = planResume(req, resolver)
+		for _, w := range warnings {
+			if req.warn != nil {
+				_, _ = fmt.Fprintf(req.warn, "warning: %s\n", w) // best effort: shown, not recorded
+			}
+		}
+	}
 	// A run that uses a browser starts its helper now, so that a missing
 	// Node or Playwright refuses it before anything runs; the helper then
 	// serves the run. Browsers launch when a session opens
@@ -475,6 +506,12 @@ func prepareRun(req runRequest) preparedRun {
 		var endErr error
 		if req.browser != nil {
 			setup.meta.Drivers, endErr = req.browser.end(rec)
+		}
+		if req.environment != nil && !req.sharedEnv {
+			// Nothing was set up, but checking a resume connects to the
+			// nodes' hosts: those connections are closed
+			_, closeErr := req.environment.env.Cleanup()
+			endErr = errors.Join(endErr, closeErr)
 		}
 		result, recordErr := recordRefused(setup, msg)
 		return preparedRun{setup: setup, refusal: msg, infra: err == nil, result: result, recordErr: errors.Join(redactedErr(req.redactor, endErr), recordErr)}
@@ -535,6 +572,8 @@ type runSetup struct {
 	browser *browserHost
 	// warn shows a step's warnings as the run goes; nil shows none
 	warn io.Writer
+	// resume is where the run resumes; nil runs from the first step
+	resume *engine.Resume
 }
 
 // executeRun runs the plan and finishes its record, whatever happens: a
@@ -614,6 +653,22 @@ func executeRun(ctx context.Context, s *runSetup, onStep func(*engine.StepResult
 	}
 	if s.environment != nil && !s.shared {
 		opts = append(opts, engine.WithEnvironment(s.environment.env))
+	}
+	opts = append(opts, engine.WithCheckpoints(func(st *engine.CheckpointState) error {
+		// A suite's case runs against the suite's environment, which the
+		// executor does not see
+		if s.environment != nil {
+			st.Environment = s.environment.env.ID()
+			nodes, err := environment.NodeDigests(s.environment.doc.Environment, st.Nodes)
+			if err != nil {
+				return err
+			}
+			st.NodeDefinitions = nodes
+		}
+		return rec.WriteCheckpoint(st)
+	}))
+	if s.resume != nil {
+		opts = append(opts, engine.WithResume(s.resume))
 	}
 	result = engine.NewExecutor(s.resolver, s.redactor, opts...).Run(ctx, s.plan)
 	completion := runrecord.Completed

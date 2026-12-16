@@ -188,10 +188,14 @@ func (d *LxdNode) snapshotsToDiscard(opts ifaces.ResumeOptions) ([]string, error
 		}
 	}
 	if len(foreign) > 0 {
-		return nil, fmt.Errorf("instance %q has snapshot(s) taken after %q that are not later checkpoints of this suite: %s. "+
+		owner := opts.Owner
+		if owner == "" {
+			owner = "suite"
+		}
+		return nil, fmt.Errorf("instance %q has snapshot(s) taken after %q that are not later checkpoints of this %s: %s. "+
 			"Some storage drivers (zfs) cannot restore a snapshot that has newer ones, and DART never deletes snapshots it did not take: "+
 			"delete them (lxc delete %s/<snapshot>), or resume from a later checkpoint",
-			name, opts.Snapshot, strings.Join(foreign, ", "), name)
+			name, opts.Snapshot, owner, strings.Join(foreign, ", "), name)
 	}
 	return later, nil
 }

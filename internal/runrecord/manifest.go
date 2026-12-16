@@ -97,20 +97,23 @@ type File struct {
 type Manifest struct {
 	ManifestVersion int `json:"manifest_version"`
 	// Kind is procedure for a procedure's run, suite for a suite's.
-	Kind        string         `json:"kind"`
-	RunID       string         `json:"run_id"`
-	Procedure   string         `json:"procedure,omitempty"`
-	Suite       string         `json:"suite,omitempty"`
-	Started     time.Time      `json:"started"`
-	Ended       time.Time      `json:"ended"`
-	Status      string         `json:"status"`
-	Outcome     string         `json:"outcome,omitempty"`
-	Completion  Completion     `json:"completion"`
-	DART        Build          `json:"dart"`
-	Host        Host           `json:"host"`
-	Definitions []Definition   `json:"definitions"`
-	Inputs      map[string]any `json:"inputs"`
-	EnvValues   map[string]any `json:"env_values"`
+	Kind       string     `json:"kind"`
+	RunID      string     `json:"run_id"`
+	Procedure  string     `json:"procedure,omitempty"`
+	Suite      string     `json:"suite,omitempty"`
+	Started    time.Time  `json:"started"`
+	Ended      time.Time  `json:"ended"`
+	Status     string     `json:"status"`
+	Outcome    string     `json:"outcome,omitempty"`
+	Completion Completion `json:"completion"`
+	// ResumedFrom is the run a resumed run went on from, and its
+	// checkpoint; omitted for a run from the start.
+	ResumedFrom *engine.ResumedFrom `json:"resumed_from,omitempty"`
+	DART        Build               `json:"dart"`
+	Host        Host                `json:"host"`
+	Definitions []Definition        `json:"definitions"`
+	Inputs      map[string]any      `json:"inputs"`
+	EnvValues   map[string]any      `json:"env_values"`
 	// Secrets names the secrets the run used, never their values.
 	Secrets []string `json:"secrets"`
 	// Environment is the environment the run executed against; nil when
@@ -327,6 +330,7 @@ func (r *Recorder) Finish(res *engine.RunResult, completion Completion, meta Met
 	m := r.baseManifest(completion, meta)
 	m.Kind, m.RunID, m.Procedure = RecordProcedure, res.RunID, res.Procedure
 	m.Started, m.Ended, m.Status, m.Outcome = res.Started.UTC(), res.Ended.UTC(), string(res.Status), res.Outcome
+	m.ResumedFrom = res.ResumedFrom
 	for _, s := range res.Sessions {
 		m.Sessions = append(m.Sessions, ManifestSession{Name: s.Name, Kind: s.Kind})
 	}
@@ -348,6 +352,7 @@ func (r *Recorder) FinishSuite(res *engine.SuiteResult, completion Completion, m
 	errs = append(errs, r.writeResults(res, func() ([]byte, error) { return RenderSuiteJUnit(res) }))
 	m := r.baseManifest(completion, meta)
 	m.Kind, m.RunID, m.Suite = RecordSuite, res.RunID, res.Suite
+	m.ResumedFrom = res.ResumedFrom
 	m.Started, m.Ended, m.Status = res.Started.UTC(), res.Ended.UTC(), string(res.Status)
 	m.Cases = []ManifestCase{}
 	for _, c := range res.Cases {

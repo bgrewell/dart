@@ -324,6 +324,8 @@ func (r *Registry) Observes(s *procedure.Step) (kind, runs string) {
 		name, runs = PlaywrightAction, "a playwright script"
 	case s.Manual != nil:
 		name, runs = ManualAction, "a manual step"
+	case s.Checkpoint != nil:
+		name, runs = CheckpointAction, "a checkpoint"
 	}
 	a, ok := r.actions[name]
 	if !ok || (s.Action != nil && a.Internal) {

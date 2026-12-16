@@ -190,6 +190,13 @@ func (c *compiler) step(s *procedure.Step) *PlanStep {
 			c.errorf(s.Script.Pos, "script steps are not available in this build")
 		}
 		ps.Action = a
+	case s.Checkpoint != nil:
+		ps.Call = CheckpointCall(s)
+		a, ok := c.reg.LookupAction(CheckpointAction)
+		if !ok {
+			c.errorf(s.Checkpoint.Pos, "checkpoint steps are not available in this build")
+		}
+		ps.Action = a
 	case s.Action != nil:
 		ps.Call = s.Action
 		a, ok := c.reg.LookupAction(s.Action.Type)

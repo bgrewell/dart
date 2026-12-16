@@ -1,0 +1,6 @@
+version: 1
+kind: procedure
+id: p
+title: P
+steps:
+  - { id: cp, title: CP, checkpoint: { name: base, nodes: [app], stateful: false } }

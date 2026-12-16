@@ -65,10 +65,15 @@ func (p *runPrinter) step(s *engine.StepResult) {
 		mark, c = "‖", p.fail
 	case engine.StepSkipped:
 		mark, c = "-", p.dim
+	case engine.StepResumed:
+		mark, c = "↷", p.dim
 	}
 	timing := p.dim.Sprintf("%dms", s.DurationMS)
-	if s.Status == engine.StepSkipped {
+	switch s.Status {
+	case engine.StepSkipped:
 		timing = p.dim.Sprint("skipped")
+	case engine.StepResumed:
+		timing = p.dim.Sprint("resumed")
 	}
 	id := s.ID
 	if s.Outcome != "" {
@@ -201,7 +206,7 @@ func (p *runPrinter) summary(r *engine.RunResult, expected string) {
 	for _, x := range []struct {
 		s    engine.StepStatus
 		noun string
-	}{{engine.StepFailed, "failed"}, {engine.StepError, "errored"}, {engine.StepUnclassified, "unclassified"}, {engine.StepBlocked, "blocked"}, {engine.StepSkipped, "skipped"}} {
+	}{{engine.StepFailed, "failed"}, {engine.StepError, "errored"}, {engine.StepUnclassified, "unclassified"}, {engine.StepBlocked, "blocked"}, {engine.StepSkipped, "skipped"}, {engine.StepResumed, "resumed"}} {
 		if counts[x.s] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", counts[x.s], x.noun))
 		}

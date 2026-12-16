@@ -73,6 +73,8 @@ dart run auth.login --path ./procedures         # an id, found under --path
 dart run login.yaml --format json               # the result as JSON
 dart run login.yaml --expect-outcome locked     # a run that must end locked
 dart run deploy.yaml --env lab.yaml             # against an environment
+dart run deploy.yaml --env lab.yaml --resume dart-artifacts/run-1#configured
+                                                # resume after a checkpoint
 ```
 
 | Flag | Meaning |
@@ -80,6 +82,7 @@ dart run deploy.yaml --env lab.yaml             # against an environment
 | `--input name=value` | A procedure input; repeatable. The value is converted to the input's type: `integer`, `number`, or `boolean` (`true` or `false` only). Everything after the first `=` is the value. Inputs not given take their defaults; a missing required input is an error. |
 | `--env file\|id` | Run against an [environment](#environments): a `kind: environment` file, or its id, looked up under `--path`. Its nodes are set up before the first step and cleaned up after the last. |
 | `--cleanup created\|none\|all` | What to remove when the run ends (default `created`). Needs `--env`. See [Cleanup](#cleanup). |
+| `--resume dir[#name]` | Resume after the checkpoint `name` (default: the last one taken) of the run recorded in `dir`, against the same `--env`. Needs `--env`. See [Checkpoints and resume](#checkpoints-and-resume). |
 | `--env-value name=value` | The value of `{{env.name}}`; repeatable. It overrides the environment's value of the same name. |
 | `--secrets file` | A YAML file of `name: value` secrets for `{{secret.name}}`. |
 | `--path dir` | Where to look for a procedure given by id (default `.`). |
@@ -265,7 +268,7 @@ Encode such a secret before it goes into a URL, or send it in a header.
 |---|---|
 | `0` | Every step passed, and the run ended with the expected outcome. |
 | `1` | An assertion failed, or the run ended with an outcome other than the expected one: `ended with outcome quota-exceeded (expected success)`. |
-| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found. Nothing ran. A run pre-flight refused only because its browser helper could not start (no Node, or no Playwright that will do) exits `5` instead, as nothing in the definition or its inputs is wrong; nothing ran either. |
+| `2` | A usage error, an invalid definition, a run directory that is not empty, an unknown `--expect-outcome`, or a problem pre-flight found, such as a `--resume` that cannot go ahead. Nothing ran. A run pre-flight refused only because its browser helper could not start (no Node, or no Playwright that will do) exits `5` instead, as nothing in the definition or its inputs is wrong; nothing ran either. |
 | `3` | `unclassified`: a decision point where nothing passed, or a script's claim or a manual step's answer reached an outcome whose assertions did not pass. |
 | `4` | `incomplete`: a manual step was blocked, because nobody could answer or no answer came in time. |
 | `5` | An action or infrastructure error, such as a command that timed out, a request that could not connect, a script that exited non-zero or printed no JSON object, a script's claim of an outcome its step does not decide, or an output that could not be read; two sets passing at once at a decision point; the environment could not be set up; the run was interrupted (Ctrl-C); or the run record could not be created or written. A run that would otherwise exit `0` exits `5` when its environment could not be cleaned up; a run that already failed keeps its code, and the cleanup failure is reported with it. |
@@ -291,6 +294,8 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── results.json         the result, as dart run --format json prints it
 ├── junit.xml            the result for CI test panels
 ├── environment.json     with --env: the environment's nodes, their types and facts
+├── checkpoints/
+│   └── <name>.json      what a checkpoint step saved, for --resume
 ├── definitions/
 │   └── examples/procedures/local-hello.yaml   the procedure, those it requires, their scripts, and the environment
 ├── api/
@@ -312,8 +317,10 @@ dart-artifacts/run-20261215T030041Z-142127/
 
 `files/` exists only when a step captured something, `logs/` only when a
 script wrote on stderr or a step used a browser, `api/` only when a step
-sent an HTTP request, and `screenshots/` and `browser/` only when a step
-used a browser: see [What is recorded](#what-is-recorded).
+sent an HTTP request, `screenshots/` and `browser/` only when a step
+used a browser (see [What is recorded](#what-is-recorded)), and
+`checkpoints/` only when a run took a
+[checkpoint](#checkpoints-and-resume).
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -678,6 +685,7 @@ do.
 | Flag | Meaning |
 |---|---|
 | `--case id` | Run only this case; repeatable. |
+| `--resume dir[#name]` | Resume the one case `--case` names after its checkpoint, from the suite's record in `dir` (its `cases/<case id>` record is used) or from the case's own record. Needs exactly one `--case`, and `--env`; otherwise it is refused (exit `2`). See [Checkpoints and resume](#checkpoints-and-resume). |
 | `--env`, `--cleanup`, `--env-value`, `--secrets`, `--path`, `--format`, `--color`, `-v` | As for `dart run`. `--path` is where the cases' procedures are found, and where a suite given by id is looked up. `-v` also shows each case's steps. |
 | `--artifacts-dir dir` | The suite's run record (default `dart-artifacts/<run id>/`). |
 
@@ -871,12 +879,12 @@ Ctrl-C during setup stops before the next node or platform (the one
 being created is finished first), then cleans up. Ctrl-C during the
 steps ends the running step, then cleans up.
 
-`--resume` is not available for procedures yet, so a later run cannot
-reuse what `--cleanup none` kept: its setup fails because the project or
-instance already exists. Remove what was kept by hand (for LXD,
-`lxc delete --force <instance> --project <project>`, then
-`lxc project delete <project>`). After a setup failure, even `all`
-removes only what the run set up, as in legacy suites.
+Without `--resume`, a later run cannot reuse what `--cleanup none` kept:
+its setup fails because the project or instance already exists. Resume
+from a [checkpoint](#checkpoints-and-resume) instead, or remove what was
+kept by hand (for LXD, `lxc delete --force <instance> --project
+<project>`, then `lxc project delete <project>`). After a setup failure,
+even `all` removes only what the run set up, as in legacy suites.
 
 ```text
 examples.environment-reach Reach an environment's node
@@ -910,6 +918,166 @@ passed in 26737ms: 3 passed; outcome success
 
 `dart test` sets the environment up once, before the first case, and
 cleans it up once, after the last.
+
+### Checkpoints and resume
+
+A `checkpoint` step snapshots some of the environment's nodes, so a later
+run can start from there instead of repeating a slow setup:
+
+```yaml
+steps:
+  - id: install
+    title: Install the product (slow)
+    script: { run: scripts/install.sh, target: app, idempotent: true, mutates: true, destructive: false }
+  - id: installed
+    title: Checkpoint the installed node
+    checkpoint:
+      name: installed     # the snapshots' name
+      nodes: [app]        # the environment's nodes to snapshot
+      stateful: false     # memory too (default false)
+  - id: configure
+    title: Configure it
+    ...
+```
+
+```bash
+dart run deploy.yaml --env lab.yaml --cleanup none --artifacts-dir dart-artifacts/first
+dart run deploy.yaml --env lab.yaml --resume dart-artifacts/first#installed
+```
+
+The first run takes the checkpoint: as a legacy `checkpoint` step does,
+it replaces a snapshot of the same name, flushes the guest's filesystems
+with `sync` unless `stateful` is set, then snapshots each node in order.
+`--cleanup none` keeps the nodes and their snapshots. The run record
+gets `checkpoints/<name>.json`, which holds what a resume needs:
+
+- the procedure, environment, run id, the checkpoint's step and place,
+  its nodes, and whether it is stateful;
+- a digest of every step up to and including the checkpoint;
+- a digest of each input's value; secret inputs are named, never hashed;
+- every output of the steps before it, redacted. An output that held a
+  secret is listed under `unrecorded_outputs`: its value is not saved;
+- a digest of each `env` and `os` value those steps refer to, under
+  `values`, with the first step that does;
+- a digest of each checkpointed node's definition in the environment,
+  under `node_definitions`, and of each of its parts (its top-level keys,
+  and each key of its `options`), to say what changed.
+
+`--resume dir#name` starts a new run from there. `#name` may be left out
+to resume from the last checkpoint the run took. Before anything is set
+up, pre-flight refuses the resume (exit `2`, nothing run, the refused run
+recorded) when:
+
+- the directory holds no run record (`no run record at <dir>`), the
+  record has no such checkpoint, or another procedure took it;
+- it was taken against another environment, or the run has no `--env`;
+- the checkpoint has moved, or any step up to it was added, removed or
+  changed;
+- an input differs, or an input became, or stopped being, a secret;
+- an `env` or `os` value a step up to the checkpoint refers to has
+  changed: `step configure used env.region, which has changed since
+  checkpoint installed was taken`;
+- the environment's definition of a checkpointed node has changed:
+  `node app's definition in environment lab has changed since checkpoint
+  installed was taken (changed: options.image)`. The snapshot would bring
+  back the old instance, its image, limits and addresses with it, beside
+  nodes set up from the new definition;
+- a step after it, or an outcome, refers to an output it could not save;
+- a node has lost its snapshot, or has snapshots taken after it that
+  are not this procedure's later checkpoints (see the [legacy
+  rules](cli.md)).
+
+A step's digest covers the step as written, with `{{input.*}}`
+references replaced by the inputs' values. References to secrets, to
+inputs of type `secret`, and to `env`, `os` and `steps` are hashed as
+written, so a secret's value never reaches the record, and a new secret
+value does not refuse a resume. A script step's digest covers its
+script's file too.
+
+An `env` or `os` value is hashed as its value, so changing it, with
+`--env-value` or in the environment's `values:`, refuses the resume. A
+value that holds a secret is hashed as its reference alone, so its value
+never reaches the record and a new value does not refuse a resume; a
+value that becomes, or stops being, a secret does. A node fact,
+`{{env.nodes.<node>.<fact>}}`, is the node's own, read from it once it is
+set up, and is not compared. A node's definition holds no references
+(an environment refuses them), so it is hashed as written.
+
+What may change between the run that took the checkpoint and the
+resumed one:
+
+| Change | Resume |
+|---|---|
+| A step after the checkpoint, or a new one there | Allowed: that is what resuming is for |
+| An outcome, or its `then:` steps | Allowed, unless it needs an output the checkpoint could not save |
+| An `env` or `os` value only steps after the checkpoint use | Allowed |
+| A secret's value | Allowed: never compared |
+| The definition of a node the checkpoint did not snapshot | Allowed: the node is recreated from the new definition |
+| The environment's `docker` or `lxd` blocks | Allowed: what the first run kept is adopted |
+| A step up to the checkpoint, its script, or where the checkpoint is | Refused |
+| An input | Refused |
+| An `env` or `os` value a step up to the checkpoint uses | Refused |
+| The definition of a node the checkpoint snapshotted | Refused |
+| The environment's id, or the procedure's | Refused |
+
+The resumed run restores the checkpoint's nodes from their snapshots,
+adopts the platform resources the first run kept, and recreates every
+other node from scratch, as a legacy `--resume` does. It reloads the
+saved outputs, records every step up to and including the checkpoint as
+`resumed`, not `passed`, with the outputs it reloaded for it, redacted,
+under `outputs`, and runs the steps after it. Its
+`manifest.json` and `results.json` link to the original run:
+
+```json
+"resumed_from": {
+  "run_id": "run-20261216T101500Z-1a2b3c",
+  "record": "/home/ada/dart-artifacts/first",
+  "checkpoint": "installed",
+  "step": "installed"
+}
+```
+
+```text
+  ↷ install  Install the product (slow)  resumed
+  ↷ installed  Checkpoint the installed node  resumed
+  ✓ configure  Configure it  1204ms
+
+passed in 21877ms: 1 passed, 2 resumed; outcome success
+```
+
+In `junit.xml`, a resumed step is skipped with the message `resumed: ran
+in the run this one resumed from`. `--cleanup created`, the default,
+keeps the resumed nodes, so the same checkpoint can be resumed again.
+
+Sessions start afresh: a browser or HTTP session that steps on both
+sides of the checkpoint use does not keep what the earlier steps did in
+it, such as signing in. The run warns about each such session.
+
+Rules, checked by `dart validate`:
+
+- `checkpoint` is a step kind, like `action`, `manual` and `script`. It
+  belongs to the main steps only, not to an outcome's `then:` steps, and
+  takes no `assert`, `decide`, `outputs` or `capture`.
+- `name` follows the legacy checkpoint rule: letters, digits, `.`, `_`
+  and `-`, starting with a letter or digit, at most 63 characters. It is
+  a literal, not a reference, and unique in the procedure.
+- `nodes` is a non-empty list of literal node names, each named once.
+  `local`, this host, cannot be snapshotted.
+
+Pre-flight also refuses (exit `2`) a checkpoint on a node the
+environment does not define, or whose type cannot take snapshots: only
+`lxd` and `lxd-vm` nodes can.
+
+`dart test --resume` resumes one case, the one `--case` names:
+
+```bash
+dart test lab.suite --env lab.yaml --cleanup none --case install --artifacts-dir dart-artifacts/suite
+dart test lab.suite --env lab.yaml --case install --resume dart-artifacts/suite#installed
+```
+
+The suite's own `manifest.json` and `results.json` carry `resumed_from`
+too, with `case` naming the case that resumed; the case's record carries
+it without.
 
 ## Files
 
@@ -991,7 +1159,7 @@ steps:
 ### Steps
 
 Every step has an `id` and a `title`, and exactly one of `action`,
-`manual` or `script`. Step IDs are unique across the whole procedure,
+`manual`, `script` or `checkpoint`. Step IDs are unique across the whole procedure,
 `then:` steps included.
 
 | Key | Meaning |
@@ -1000,6 +1168,7 @@ Every step has an `id` and a `title`, and exactly one of `action`,
 | `action` | `{type: <dotted.name>, ...}`. The other keys are parameters, and the type defines what they mean, `target:` included. |
 | `manual` | A step a person carries out (below). |
 | `script` | A program run under the JSON contract (below). |
+| `checkpoint` | Snapshots nodes, so a later run can resume after it (see [Checkpoints and resume](#checkpoints-and-resume)). |
 | `assert` | A list of assertions, each `{type: <dotted.name>, ...}`. |
 | `decide` | The outcomes that can occur at this step (below). |
 | `outputs` | Names mapped to JSONPath expressions starting with `$`, or to `{path: ..., from: response}` (see [Outputs](#outputs)). |

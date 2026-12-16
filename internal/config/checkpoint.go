@@ -16,6 +16,16 @@ const StepTypeCheckpoint = "checkpoint"
 // checkpoint must be known before any fact is gathered.
 var checkpointNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
+// CheckpointNameRule says what a checkpoint name may be, for messages.
+const CheckpointNameRule = "use letters, digits, '.', '_' and '-', starting with a letter or digit, at most 63 characters"
+
+// ValidCheckpointName reports whether name is a usable checkpoint name:
+// a valid snapshot name that is safe on a command line. Procedures' and
+// legacy suites' checkpoints follow the same rule.
+func ValidCheckpointName(name string) bool {
+	return checkpointNameRe.MatchString(name)
+}
+
 // CheckpointName returns the checkpoint name of a checkpoint step, and
 // false for any other step or a checkpoint without a usable name.
 func CheckpointName(step *StepConfig) (string, bool) {
@@ -114,6 +124,9 @@ type ResumePoint struct {
 	// LaterCheckpoints are the names of the checkpoints after this one in
 	// setup order.
 	LaterCheckpoints []string
+	// Owner is what the checkpoints belong to, for messages: "procedure"
+	// for a procedure's; empty means a legacy suite's.
+	Owner string
 }
 
 // FindResumePoint locates the checkpoint called name in expanded setup

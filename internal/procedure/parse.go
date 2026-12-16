@@ -32,22 +32,23 @@ var reservedOutcomes = []string{"unclassified", "incomplete", "blocked"}
 
 // The keys each mapping accepts.
 var (
-	procedureKeys = []string{"version", "kind", "id", "title", "description", "tags", "inputs", "requires", "covers", "defaults", "sessions", "outcomes", "steps"}
-	suiteKeys     = []string{"version", "kind", "id", "title", "description", "tags", "cases"}
-	envKeys       = []string{"version", "kind", "id", "title", "description", "nodes", "docker", "lxd", "values"}
-	inputKeys     = []string{"type", "description", "default", "example", "required", "enum"}
-	stepKeys      = []string{"id", "title", "description", "action", "manual", "script", "assert", "decide", "outputs", "capture", "documentation"}
-	decideKeys    = []string{"outcomes", "timeout"}
-	outcomeKeys   = []string{"default", "description", "assert", "then"}
-	manualKeys    = []string{"instructions", "confirm", "evidence", "timeout", "answers", "mutates", "destructive"}
-	evidenceKeys  = []string{"type", "required"}
-	scriptKeys    = []string{"run", "playwright", "target", "session", "timeout", "inputs", "retries", "retry_delay", "idempotent", "mutates", "destructive"}
-	captureKeys   = []string{"screenshot", "files"}
-	docKeys       = []string{"include"}
-	defaultsKeys  = []string{"decide_timeout"}
-	caseKeys      = []string{"id", "procedure", "inputs", "expect"}
-	expectKeys    = []string{"outcome"}
-	outputKeys    = []string{"path", "from"}
+	procedureKeys  = []string{"version", "kind", "id", "title", "description", "tags", "inputs", "requires", "covers", "defaults", "sessions", "outcomes", "steps"}
+	suiteKeys      = []string{"version", "kind", "id", "title", "description", "tags", "cases"}
+	envKeys        = []string{"version", "kind", "id", "title", "description", "nodes", "docker", "lxd", "values"}
+	inputKeys      = []string{"type", "description", "default", "example", "required", "enum"}
+	stepKeys       = []string{"id", "title", "description", "action", "manual", "script", "checkpoint", "assert", "decide", "outputs", "capture", "documentation"}
+	checkpointKeys = []string{"name", "nodes", "stateful"}
+	decideKeys     = []string{"outcomes", "timeout"}
+	outcomeKeys    = []string{"default", "description", "assert", "then"}
+	manualKeys     = []string{"instructions", "confirm", "evidence", "timeout", "answers", "mutates", "destructive"}
+	evidenceKeys   = []string{"type", "required"}
+	scriptKeys     = []string{"run", "playwright", "target", "session", "timeout", "inputs", "retries", "retry_delay", "idempotent", "mutates", "destructive"}
+	captureKeys    = []string{"screenshot", "files"}
+	docKeys        = []string{"include"}
+	defaultsKeys   = []string{"decide_timeout"}
+	caseKeys       = []string{"id", "procedure", "inputs", "expect"}
+	expectKeys     = []string{"outcome"}
+	outputKeys     = []string{"path", "from"}
 	// sessionTypePattern is the shape of a session type, such as http.
 	sessionTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
@@ -649,7 +650,7 @@ func (p *parser) step(n *yaml.Node, then bool) *Step {
 	var kinds []string
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		switch k := n.Content[i].Value; k {
-		case "action", "manual", "script":
+		case "action", "manual", "script", "checkpoint":
 			if len(kinds) > 0 {
 				p.errorf(posOf(n.Content[i]), "%s has both %s and %s: a step does exactly one", what, kinds[0], k)
 			}
@@ -657,7 +658,7 @@ func (p *parser) step(n *yaml.Node, then bool) *Step {
 		}
 	}
 	if len(kinds) == 0 {
-		p.errorf(posOf(n), "%s needs one of action, manual or script", what)
+		p.errorf(posOf(n), "%s needs one of action, manual, script or checkpoint", what)
 	}
 	if an := f.val["action"]; an != nil {
 		s.Action = p.call(an, "the action of "+what, "action", f.key["action"])
@@ -667,6 +668,13 @@ func (p *parser) step(n *yaml.Node, then bool) *Step {
 	}
 	if sn := f.val["script"]; sn != nil {
 		s.Script = p.script(sn, f.key["script"], what)
+	}
+	if cn := f.val["checkpoint"]; cn != nil {
+		if then {
+			p.errorf(posOf(f.key["checkpoint"]), "%s is a then: step and cannot be a checkpoint: a run resumes only along its main steps", what)
+		} else {
+			s.Checkpoint = p.checkpoint(cn, f.key["checkpoint"], what)
+		}
 	}
 	if an := f.val["assert"]; an != nil {
 		s.Assert = p.calls(an, "assert of "+what, "assertion")
@@ -921,6 +929,32 @@ func (p *parser) screenshot(n *yaml.Node, what string) *Screenshot {
 		p.errorf(posOf(nameNode), "screenshot name %q must be lowercase letters, digits, ., _ and -, starting with a letter or digit", v)
 	}
 	return sc
+}
+
+// checkpoint reads a checkpoint: its name, the nodes it snapshots, and
+// whether it saves their memory.
+func (p *parser) checkpoint(n, key *yaml.Node, what string) *Checkpoint {
+	f := p.mapping(n, "checkpoint of "+what, checkpointKeys)
+	c := &Checkpoint{Pos: posOf(n)}
+	if f.val == nil {
+		return c
+	}
+	c.Name = p.requiredStr(f, key, "name", "checkpoint of "+what)
+	if nn := f.val["name"]; nn != nil {
+		c.NamePos = posOf(nn)
+	}
+	if nn := f.val["nodes"]; nn != nil {
+		c.Nodes = p.refList(nn, "checkpoint.nodes of "+what, true)
+		if len(c.Nodes) == 0 && resolve(nn).Kind == yaml.SequenceNode {
+			p.errorf(posOf(nn), "checkpoint.nodes of %s is empty: name the nodes to snapshot", what)
+		}
+	} else {
+		p.errorf(posOf(key), "checkpoint of %s is missing nodes: name the environment's nodes to snapshot", what)
+	}
+	if b := p.optBool(f, "stateful", "checkpoint.stateful of "+what); b != nil {
+		c.Stateful = *b
+	}
+	return c
 }
 
 func (p *parser) manual(n, key *yaml.Node, what string) *Manual {
