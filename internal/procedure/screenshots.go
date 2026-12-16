@@ -64,12 +64,26 @@ func (v *procValidator) screenshots(sc SessionCatalog, used map[string]bool) {
 		// Without a session, the screenshot is of the step's own browser
 		// or console session, or the default browser one, as a browser
 		// assertion's is
-		if _, named := shot.Call.Params[SessionParam]; named {
+		_, named := shot.Call.Params[SessionParam]
+		console := v.sessionType(shot.Call.Params[SessionParam]) == SessionTypeConsole
+		if !named && sc != nil && st.Action != nil {
+			console = sc.ActionSession(st.Action.Type) == SessionTypeConsole
+		}
+		if named {
 			want := SessionTypeBrowser
-			if v.sessionType(shot.Call.Params[SessionParam]) == SessionTypeConsole {
+			if console {
 				want = SessionTypeConsole
 			}
 			v.callSession(sc, used, shot.Call, want, where, "takes its screenshot of")
+		}
+		if console {
+			// A console's screenshot is its whole display: there is no
+			// page to scroll or element to pick
+			for _, k := range []string{"full_page", "target"} {
+				if _, given := shot.Call.Params[k]; given {
+					v.errorf(shot.Call.ParamPos(k), "%s: %s is for a browser page; a console session's screenshot is always its whole display", where, k)
+				}
+			}
 		}
 	}
 }

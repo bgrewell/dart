@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +36,7 @@ const (
 // consoleSessionKind is the console session type: the text console of
 // an environment's virtual machine, which the console steps naming it
 // share.
-func consoleSessionKind(t targets, host func(string) error) engine.SessionKind {
+func consoleSessionKind(t targets, host func(string) error, secrets func() []string) engine.SessionKind {
 	return engine.SessionKind{
 		Name:        procedure.SessionTypeConsole,
 		Description: "The text console of an environment's virtual machine: keys go in over QEMU's QMP socket, and the screen is read from the guest's /dev/vcsa. The node needs console: {qmp: true}.",
@@ -78,7 +79,7 @@ func consoleSessionKind(t targets, host func(string) error) engine.SessionKind {
 			return nil
 		},
 		Open: func(_ context.Context, name string, p engine.Params) (engine.Session, error) {
-			return openConsoleSession(t, name, p)
+			return openConsoleSession(t, name, p, secrets)
 		},
 	}
 }
@@ -137,8 +138,10 @@ type consoleSession struct {
 	name, node string
 	conn       ifaces.ConsoleSession
 	// redactor is the node's record of the secrets typed on its console,
-	// which the screen text the session reports is cleared of.
+	// which the screen text the session reports is cleared of, with the
+	// run's own secrets, which secrets lists; secrets may be nil.
 	redactor *console.Redactor
+	secrets  func() []string
 	vt       int
 	keyDelay time.Duration
 	hold     time.Duration
@@ -147,7 +150,7 @@ type consoleSession struct {
 	mu sync.Mutex
 }
 
-func openConsoleSession(t targets, name string, p engine.Params) (*consoleSession, error) {
+func openConsoleSession(t targets, name string, p engine.Params, secrets func() []string) (*consoleSession, error) {
 	node, err := p.String("node", "")
 	if err != nil {
 		return nil, err
@@ -155,7 +158,7 @@ func openConsoleSession(t targets, name string, p engine.Params) (*consoleSessio
 	if node == "" {
 		return nil, errors.New("node is required")
 	}
-	s := &consoleSession{name: name, node: node}
+	s := &consoleSession{name: name, node: node, secrets: secrets}
 	if s.vt, err = consoleVT(p); err != nil {
 		return nil, err
 	}
@@ -190,7 +193,25 @@ func (s *consoleSession) screen(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return console.ReportScreen(s.redactor, sc.Text()), nil
+	return console.RedactScreen(sc, s.secretValues()), nil
+}
+
+// secretValues are the values the session's screen text is cleared of:
+// those typed on the node's console, and the run's secrets. A value with
+// a line break or tab is never shown whole, so its parts are given.
+func (s *consoleSession) secretValues() []string {
+	var out []string
+	if s.redactor != nil {
+		out = append(out, s.redactor.Secrets()...)
+	}
+	if s.secrets != nil {
+		for _, v := range s.secrets() {
+			out = append(out, strings.FieldsFunc(v, func(c rune) bool { return c == '\n' || c == '\r' || c == '\t' })...)
+		}
+	}
+	// Longest first, so a value that holds another is cleared whole
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
 }
 
 // Screenshot implements engine.ScreenshotSession, for capture.screenshot:

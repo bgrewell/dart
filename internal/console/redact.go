@@ -80,3 +80,109 @@ func ReportScreen(r *Redactor, text string) string {
 	}
 	return r.Redact(text)
 }
+
+// Secrets returns the recorded values, longest first.
+func (r *Redactor) Secrets() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.secrets...)
+}
+
+// MinFragment is the shortest piece of a secret that RedactScreen removes
+// where the screen cuts it off: at its start, a secret's end left by
+// text that scrolled away; at its end, a secret's start whose rest is not
+// shown. A shorter piece says too little of the secret, and too often
+// matches ordinary text.
+const MinFragment = 4
+
+// RedactScreen returns the screen's text, rows joined with '\n' and
+// trailing empty rows dropped, with every secret replaced by
+// RedactedMarker. The screen is searched as one stream of full-width
+// rows, as the console lays text out, so a secret that wraps from one
+// row to the next is found; the marker then stands in each row for the
+// part of the secret that row held. A piece of a secret at least
+// MinFragment long that the screen's edge cuts off is removed too: the
+// end of a secret at the very start of the screen, and the start of one
+// at its very end. A secret that holds a line break, tab or carriage
+// return cannot be shown whole: give its parts instead.
+func RedactScreen(s Screen, secrets []string) string {
+	if s.Cols <= 0 || len(s.lines) == 0 {
+		return ""
+	}
+	cols := s.Cols
+	stream := make([]rune, 0, len(s.lines)*cols)
+	for _, l := range s.lines {
+		row := []rune(l)
+		if len(row) > cols {
+			row = row[:cols]
+		}
+		stream = append(stream, row...)
+		for i := len(row); i < cols; i++ {
+			stream = append(stream, ' ')
+		}
+	}
+	hidden := make([]bool, len(stream))
+	// The shown text, without the blank cells after its last character
+	end := len(stream)
+	for end > 0 && stream[end-1] == ' ' {
+		end--
+	}
+	for _, sec := range secrets {
+		want := []rune(sec)
+		if len(want) == 0 || strings.ContainsAny(sec, "\n\r\t") {
+			continue
+		}
+		for i := 0; i+len(want) <= len(stream); i++ {
+			if runesAt(stream, i, want) {
+				markRange(hidden, i, i+len(want))
+			}
+		}
+		for n := len(want) - 1; n >= MinFragment; n-- {
+			// The end of the secret at the start of the screen
+			if runesAt(stream, 0, want[len(want)-n:]) {
+				markRange(hidden, 0, n)
+				break
+			}
+		}
+		for n := len(want) - 1; n >= MinFragment; n-- {
+			// The start of the secret at the end of what is shown
+			if end-n >= 0 && runesAt(stream, end-n, want[:n]) {
+				markRange(hidden, end-n, end)
+				break
+			}
+		}
+	}
+	rows := make([]string, len(s.lines))
+	for y := range s.lines {
+		var b strings.Builder
+		for x := 0; x < cols; x++ {
+			i := y*cols + x
+			switch {
+			case !hidden[i]:
+				b.WriteRune(stream[i])
+			case x == 0 || !hidden[i-1]:
+				b.WriteString(RedactedMarker)
+			}
+		}
+		rows[y] = strings.TrimRight(b.String(), " ")
+	}
+	return strings.TrimRight(strings.Join(rows, "\n"), "\n")
+}
+
+func runesAt(stream []rune, at int, want []rune) bool {
+	if at < 0 || at+len(want) > len(stream) {
+		return false
+	}
+	for j, r := range want {
+		if stream[at+j] != r {
+			return false
+		}
+	}
+	return true
+}
+
+func markRange(hidden []bool, from, to int) {
+	for i := from; i < to; i++ {
+		hidden[i] = true
+	}
+}

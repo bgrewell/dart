@@ -2312,11 +2312,18 @@ The short form is a name; the long form is a mapping with `name` and:
 |---|---|
 | `full_page` | The whole scrollable page, not only the viewport (default `false`). |
 | `target` | Only this element: a [target](#targets). Not with `full_page`. |
+| `session` | The browser session to take: by default the step's own, else `browser`, as for [assertions](#browser-assertions). |
 
 A console step's screenshot is of its [console session](#console)'s
-display, which `session:` can name too; it takes neither `full_page` nor
-`target`.
-| `session` | The browser session to take: by default the step's own, else `browser`, as for [assertions](#browser-assertions). |
+whole display, which `session:` can name too. `full_page` and `target`
+are for browser pages: on a console session, `dart validate` reports
+them.
+
+**A console screenshot is not redacted.** It is a picture of the
+display, and DART cannot mask pixels: a guest that echoes a secret, or
+prints one, shows it in the screenshot as on the screen. Screen text is
+redacted; a screenshot is not. Don't capture a screenshot of a console
+step whose screen may show a secret.
 
 It is saved as `screenshots/<step id>-<name>.png`. A name is lowercase
 letters, digits, `.`, `_` and `-`, unique in the procedure, and not
@@ -2574,8 +2581,14 @@ is typed but never recorded: the result marks the action `secret: true`
 instead of keeping its text. DART also adds the value to the node's
 record of what was typed, so it is replaced with `[REDACTED]` in every
 screen text it reports later, from any step, on the node, even when the
-guest echoes it. An error while typing a secret withholds its details,
-which could quote it. A screenshot cannot be redacted: a guest that
+guest echoes it. The run's other secrets are cleared from screen text
+the same way. The screen is searched as one stream of full-width rows,
+so a secret that wraps from one row to the next is found, and
+`[REDACTED]` stands in each row for its part. A piece of a secret, four
+characters or longer, cut off by the screen's edge is cleared too: the
+end of one at the very top, its start scrolled away, and the start of
+one at the very end of what is shown. An error while typing a secret withholds its details,
+which could quote it. A [screenshot](#screenshots) cannot be redacted: a guest that
 shows the secret shows it in the picture.
 
 ### `console.text`
@@ -2587,7 +2600,7 @@ or its timeout ends, so it waits as well as checks:
 |---|---|
 | `contains` | Text on the screen. |
 | `matches` | A regular expression (RE2) the screen's text matches. The screen is its rows joined with newlines, so `(?m)` makes `^` and `$` match at each row. |
-| `session` | The console session to read: by default the one the step's console action runs in. Required on any other step. |
+| `session` | The console session to read: by default the one the step's console action runs in. Required on any other step, and in an outcome's assertions: `dart validate` reports one that has none. |
 | `timeout` | How long to keep reading before it fails (default `5s`). |
 
 Give one of `contains` and `matches`. It reads the screen every half

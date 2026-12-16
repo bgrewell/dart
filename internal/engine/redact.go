@@ -68,6 +68,17 @@ func (r *Redactor) add(value string) {
 	r.replacer = strings.NewReplacer(pairs...)
 }
 
+// Values returns the recorded values, longest first, with their encoded
+// forms.
+func (r *Redactor) Values() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.values...)
+}
+
 // Len returns how many values, counting each form of a secret, are
 // redacted.
 func (r *Redactor) Len() int {

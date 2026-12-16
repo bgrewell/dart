@@ -236,7 +236,7 @@ func runProcedure(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return exitcode.Usage
 	}
 	host := newBrowserHost(env)
-	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer, Browser: host}, env))
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Confirmer: confirmer, Browser: host, Secrets: redactor.Values}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}

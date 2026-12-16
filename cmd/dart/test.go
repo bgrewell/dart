@@ -200,7 +200,10 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 		return exitcode.Usage
 	}
 	host := newBrowserHost(env)
-	reg, err := newRegistry(pe.actionOptions(actions.Options{Browser: host}, env))
+	// The run's redactor, which console sessions also clear screen text
+	// with
+	redactor := &engine.Redactor{}
+	reg, err := newRegistry(pe.actionOptions(actions.Options{Browser: host, Secrets: redactor.Values}, env))
 	if err != nil {
 		return usageErr("%v", err)
 	}
@@ -272,7 +275,6 @@ func runSuite(ctx context.Context, args []string, stdout, stderr io.Writer, env 
 	if dir == "" {
 		dir = filepath.Join(artifacts.RootDir, runID)
 	}
-	redactor := &engine.Redactor{}
 	rec, err := runrecord.New(dir, runrecord.Options{RunID: runID, Suite: suite.ID, Redactor: redactor, Warn: stderr})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "dart test: %s\nnothing ran\n", dirErrMessage(err))

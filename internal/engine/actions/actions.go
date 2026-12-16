@@ -46,6 +46,10 @@ type Options struct {
 	// console session, or nil when it can; pre-flight asks it. Nil means
 	// the run has no environment, so no node can.
 	ConsoleHost func(node string) error
+	// Secrets lists the run's secret values, as its redactor holds them,
+	// so console screen text is cleared of a secret even where it wraps
+	// from one row to the next; nil means none.
+	Secrets func() []string
 }
 
 // Register adds the built-in actions to reg.
@@ -74,15 +78,15 @@ func Register(reg *engine.Registry, opts Options) error {
 	if err := registerBrowser(reg, opts.Browser); err != nil {
 		return err
 	}
-	if err := registerConsole(reg, t, opts.ConsoleHost); err != nil {
+	if err := registerConsole(reg, t, opts.ConsoleHost, opts.Secrets); err != nil {
 		return err
 	}
 	return reg.AddAction(scriptPlaywright(opts.Browser, sleep))
 }
 
 // registerConsole adds the console session type, actions and assertion.
-func registerConsole(reg *engine.Registry, t targets, host func(string) error) error {
-	if err := reg.AddSessionKind(consoleSessionKind(t, host)); err != nil {
+func registerConsole(reg *engine.Registry, t targets, host func(string) error, secrets func() []string) error {
+	if err := reg.AddSessionKind(consoleSessionKind(t, host, secrets)); err != nil {
 		return err
 	}
 	for _, a := range consoleActions() {

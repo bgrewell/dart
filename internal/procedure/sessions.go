@@ -81,32 +81,60 @@ func (v *procValidator) sessions() {
 			v.callSession(sc, used, c, want, fmt.Sprintf("step %q", st.ID), fmt.Sprintf("action %s runs in", c.Type))
 		}
 		for _, a := range st.Assert {
-			v.assertionSession(sc, used, a, fmt.Sprintf("step %q", st.ID))
+			v.assertionSession(sc, used, a, st, fmt.Sprintf("step %q", st.ID))
 		}
 	}
 	for _, o := range v.proc.Outcomes {
 		for _, a := range o.Assert {
-			v.assertionSession(sc, used, a, fmt.Sprintf("outcome %q", o.Name))
+			v.assertionSession(sc, used, a, nil, fmt.Sprintf("outcome %q", o.Name))
 		}
 	}
 	v.screenshots(sc, used)
 	for _, s := range v.proc.Sessions {
-		if !used[s.Name] {
+		// A call that needed a session of this type and named none is
+		// already an error, and is likely the step meant to use it
+		if !used[s.Name] && !v.unnamed[s.Type] {
 			v.warnf(s.Pos, "session %q is declared but no step uses it", s.Name)
 		}
 	}
 }
 
+// noteUnnamed records that a call needs a session of type typ and
+// names none.
+func (v *procValidator) noteUnnamed(typ string) {
+	if v.unnamed == nil {
+		v.unnamed = map[string]bool{}
+	}
+	v.unnamed[typ] = true
+}
+
 // assertionSession checks the session an assertion names, when its type
-// reads one.
-func (v *procValidator) assertionSession(sc SessionCatalog, used map[string]bool, c *Call, where string) {
+// reads one. A console assertion that names none reads the console
+// session its step's action runs in, so it needs session: on any other
+// step, and on an outcome, which has no action of its own. step is nil
+// for an outcome's assertion.
+func (v *procValidator) assertionSession(sc SessionCatalog, used map[string]bool, c *Call, step *Step, where string) {
 	ac, ok := sc.(AssertionSessionCatalog)
 	if !ok {
 		return
 	}
-	if want := ac.AssertionSession(c.Type); want != "" {
-		v.callSession(sc, used, c, want, where, fmt.Sprintf("assertion %s reads", c.Type))
+	want := ac.AssertionSession(c.Type)
+	if want == "" {
+		return
 	}
+	if _, named := c.Params[SessionParam]; !named && want == SessionTypeConsole {
+		switch {
+		case step == nil:
+			v.noteUnnamed(want)
+			v.errorf(c.Pos, "%s: assertion %s needs session: an outcome runs in no console session, so name the one to read (%s)", where, c.Type, v.sessionNames(want))
+			return
+		case step.Action == nil || sc.ActionSession(step.Action.Type) != SessionTypeConsole:
+			v.noteUnnamed(want)
+			v.errorf(c.Pos, "%s: assertion %s needs session: the step's action runs in no console session, so name the one to read (%s)", where, c.Type, v.sessionNames(want))
+			return
+		}
+	}
+	v.callSession(sc, used, c, want, where, fmt.Sprintf("assertion %s reads", c.Type))
 }
 
 // callSession checks the session a call names: a literal name of a
@@ -118,6 +146,9 @@ func (v *procValidator) callSession(sc SessionCatalog, used map[string]bool, c *
 	pos := c.ParamPos(SessionParam)
 	if !ok {
 		if want != SessionTypeBrowser {
+			if want == SessionTypeConsole {
+				v.noteUnnamed(want)
+			}
 			return
 		}
 		raw, pos = DefaultBrowserSession, c.Pos
