@@ -436,7 +436,7 @@ steps:
     title: A
     action: { type: http.request }
 `,
-			want: []string{`p.yaml:5:30: error: unknown key "retries" in the step (allowed: id, title, description, action, manual, script, assert, decide, outputs, capture, documentation)`},
+			want: []string{`p.yaml:5:30: error: unknown key "retries" in the step (allowed: id, title, description, action, manual, script, checkpoint, assert, decide, outputs, capture, documentation)`},
 		},
 		{
 			name: "an action type must be a dotted lowercase name",

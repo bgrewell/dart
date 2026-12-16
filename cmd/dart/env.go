@@ -94,7 +94,7 @@ func (pe *procEnvironment) actionOptions(opts actions.Options, re runEnv) action
 		opts.Nodes = re.nodes
 		return opts
 	}
-	opts.Nodes, opts.Environment = pe.env.Targets(), pe.env.ID()
+	opts.Nodes, opts.Environment, opts.NodeTypes = pe.env.Targets(), pe.env.ID(), pe.env.NodeTypes()
 	return opts
 }
 

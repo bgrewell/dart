@@ -83,6 +83,9 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 			if s.Manual != nil {
 				c = ManualCall(s)
 			}
+			if s.Checkpoint != nil {
+				c = CheckpointCall(s)
+			}
 			if c != nil {
 				resolved, pending := Params{}, map[string]bool{}
 				for _, k := range sortedKeys(c.Params) {

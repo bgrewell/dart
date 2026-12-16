@@ -223,6 +223,8 @@ const (
 	StepAction StepKind = "action"
 	StepManual StepKind = "manual"
 	StepScript StepKind = "script"
+	// StepCheckpoint snapshots nodes, so a later run can resume after it.
+	StepCheckpoint StepKind = "checkpoint"
 )
 
 // Step is one step of a procedure, or of an outcome's then: list.
@@ -230,12 +232,13 @@ type Step struct {
 	ID          string
 	Title       string
 	Description string
-	// Exactly one of Action, Manual and Script is set.
-	Action *Call
-	Manual *Manual
-	Script *Script
-	Assert []*Call
-	Decide *Decide
+	// Exactly one of Action, Manual, Script and Checkpoint is set.
+	Action     *Call
+	Manual     *Manual
+	Script     *Script
+	Checkpoint *Checkpoint
+	Assert     []*Call
+	Decide     *Decide
 	// Outputs map names to JSONPath expressions, in declaration order.
 	Outputs       []Output
 	Capture       *Capture
@@ -255,8 +258,20 @@ func (s *Step) Kind() StepKind {
 		return StepManual
 	case s.Script != nil:
 		return StepScript
+	case s.Checkpoint != nil:
+		return StepCheckpoint
 	}
 	return ""
+}
+
+// Definition returns the step as written, decoded from YAML into maps,
+// lists and scalars, for comparing one definition of a step with
+// another; nil for a step that was not parsed from YAML.
+func (s *Step) Definition() any {
+	if s.node == nil {
+		return nil
+	}
+	return decode(s.node)
 }
 
 // Output returns the step's output called name and whether it exists.
@@ -389,6 +404,20 @@ type Outcome struct {
 	Implicit bool
 
 	Pos Position
+}
+
+// Checkpoint is a step that snapshots nodes under a name, saving the
+// run's progress so a later run can resume after it: dart run --resume
+// restores the snapshots and goes on from the next step.
+type Checkpoint struct {
+	// Name is the snapshots' name, as legacy checkpoints name theirs.
+	Name string
+	// Nodes are the environment's nodes it snapshots, in order.
+	Nodes []Ref
+	// Stateful snapshots memory as well as disk.
+	Stateful bool
+	Pos      Position
+	NamePos  Position
 }
 
 // Manual is a step a person carries out.

@@ -83,6 +83,9 @@ func RenderJUnit(res *engine.RunResult) ([]byte, error) {
 			tc.Error = &junitMessage{Message: "unclassified", Body: report.SanitizeXML(s.Error)}
 		case engine.StepSkipped:
 			tc.Skipped = &junitMessage{Message: "an earlier step did not pass"}
+		case engine.StepResumed:
+			// Not run here: the run this one resumed from ran it
+			tc.Skipped = &junitMessage{Message: "resumed: ran in the run this one resumed from"}
 		case engine.StepBlocked:
 			// Not run, rather than broken: the run's exit code, 4, still
 			// fails the job

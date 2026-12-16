@@ -1,0 +1,67 @@
+# Takes a checkpoint after a slow setup, so a later run can go on from
+# there instead of setting up again.
+#
+# Run it once, keeping the container and its snapshot:
+#
+#   dart run examples/procedures/checkpoint-resume.yaml \
+#     --env examples/environments/lxd.yaml --cleanup none \
+#     --artifacts-dir dart-artifacts/first
+#
+# Then resume after the checkpoint as often as you like. The steps up to
+# it are recorded as resumed, the container is restored from its
+# snapshot, and the run goes on from verify:
+#
+#   dart run examples/procedures/checkpoint-resume.yaml \
+#     --env examples/environments/lxd.yaml --cleanup none \
+#     --resume dart-artifacts/first#configured
+#
+# The resume is refused, with exit code 2 and nothing run, if a step up
+# to the checkpoint or an input has changed, or the snapshot is gone.
+# Delete the project's container and snapshot when done:
+#
+#   lxc delete --project dart-procedures --force app
+version: 1
+kind: procedure
+
+id: examples.checkpoint-resume
+title: Resume after a checkpoint
+
+inputs:
+  greeting:
+    type: string
+    default: hello
+
+steps:
+  - id: configure
+    title: Configure the app node (the slow part)
+    action:
+      type: cli.exec
+      target: app
+      command: echo '{{input.greeting}}' > /root/greeting && date +%s > /root/configured-at && cat /root/configured-at
+
+  - id: stamp
+    title: Read when it was configured
+    action:
+      type: cli.exec
+      target: app
+      command: 'printf "{\"at\": \"%s\"}" "$(cat /root/configured-at)"'
+    outputs:
+      at: $.at
+
+  - id: checkpoint
+    title: Checkpoint the configured node
+    checkpoint:
+      name: configured
+      nodes: [app]
+
+  - id: verify
+    title: The configuration is there, as it was at the checkpoint
+    action:
+      type: cli.exec
+      target: app
+      command: cat /root/greeting /root/configured-at
+    assert:
+      - type: cli.contains
+        value: "{{input.greeting}}"
+      - type: cli.contains
+        value: "{{steps.stamp.outputs.at}}"
