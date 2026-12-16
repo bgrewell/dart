@@ -1,6 +1,7 @@
 // Package actions provides the engine's built-in action types: cli.exec,
-// which runs a command on a node, http.request, and the browser actions,
-// with the session types they run in and the browser's live assertions.
+// which runs a command on a node, http.request, and the browser and
+// console actions, with the session types they run in and their live
+// assertions.
 package actions
 
 import (
@@ -41,6 +42,10 @@ type Options struct {
 	// Browser is the run's browser helper; nil where no browser can run,
 	// as in dart validate, where opening a browser session fails.
 	Browser BrowserDriver
+	// ConsoleHost says why a node of the run's environment cannot host a
+	// console session, or nil when it can; pre-flight asks it. Nil means
+	// the run has no environment, so no node can.
+	ConsoleHost func(node string) error
 }
 
 // Register adds the built-in actions to reg.
@@ -69,7 +74,28 @@ func Register(reg *engine.Registry, opts Options) error {
 	if err := registerBrowser(reg, opts.Browser); err != nil {
 		return err
 	}
+	if err := registerConsole(reg, t, opts.ConsoleHost); err != nil {
+		return err
+	}
 	return reg.AddAction(scriptPlaywright(opts.Browser, sleep))
+}
+
+// registerConsole adds the console session type, actions and assertion.
+func registerConsole(reg *engine.Registry, t targets, host func(string) error) error {
+	if err := reg.AddSessionKind(consoleSessionKind(t, host)); err != nil {
+		return err
+	}
+	for _, a := range consoleActions() {
+		if err := reg.AddAction(a); err != nil {
+			return err
+		}
+	}
+	for _, a := range consoleAssertions() {
+		if err := reg.AddAssertion(a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // registerBrowser adds the browser session type, actions and assertions.

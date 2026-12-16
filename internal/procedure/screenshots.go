@@ -62,9 +62,14 @@ func (v *procValidator) screenshots(sc SessionCatalog, used map[string]bool) {
 			}
 		}
 		// Without a session, the screenshot is of the step's own browser
-		// session, or the default one, as a browser assertion's is
+		// or console session, or the default browser one, as a browser
+		// assertion's is
 		if _, named := shot.Call.Params[SessionParam]; named {
-			v.callSession(sc, used, shot.Call, SessionTypeBrowser, where, "takes its screenshot of")
+			want := SessionTypeBrowser
+			if v.sessionType(shot.Call.Params[SessionParam]) == SessionTypeConsole {
+				want = SessionTypeConsole
+			}
+			v.callSession(sc, used, shot.Call, want, where, "takes its screenshot of")
 		}
 	}
 }
@@ -73,4 +78,17 @@ func (v *procValidator) screenshots(sc SessionCatalog, used map[string]bool) {
 // run record.
 func ScreenshotFile(step, name string) string {
 	return "screenshots/" + step + "-" + name + ".png"
+}
+
+// sessionType is the type of the session a literal name names: a
+// declared session's, or a default session's; "" when it names none.
+func (v *procValidator) sessionType(raw any) string {
+	name, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	if decl := v.proc.Session(name); decl != nil {
+		return decl.Type
+	}
+	return DefaultSessions[name]
 }

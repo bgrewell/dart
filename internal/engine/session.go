@@ -29,6 +29,10 @@ type SessionKind struct {
 	Check func(Params) []Problem
 	// Open opens a session called name with its resolved parameters.
 	Open func(ctx context.Context, name string, params Params) (Session, error)
+	// Preflight checks the parameters of a session a step uses, as
+	// resolved before the run, against the run's setting, such as the
+	// nodes it has, as Action's does; optional.
+	Preflight func(p Params, pending map[string]bool) []error
 }
 
 // AddSessionKind registers a session type.

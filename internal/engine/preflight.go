@@ -12,9 +12,9 @@ import (
 // Preflight checks, before anything runs, everything about the procedure
 // that does not depend on its steps: it resolves every input, env, secret
 // and os reference, in its steps, capture.files patterns, assertions,
-// outcomes and the sessions its steps use, and runs each
-// action's Preflight check on its parameters as resolved, so a cli.exec
-// target that is not defined is reported up front. It returns every
+// outcomes and the sessions its steps use, and runs each action's and
+// used session's Preflight check on its parameters as resolved, so a
+// cli.exec target that is not defined is reported up front. It returns every
 // problem together. Secrets it reads are registered with the resolver's
 // redactor. Parameters that refer to step outputs are left for the steps,
 // which produce them; an input the procedure declares but that has no
@@ -71,6 +71,24 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 		}
 		return ok
 	}
+	// resolve resolves what it can of params: those that wait for a step,
+	// or cannot be resolved, are pending
+	resolve := func(params map[string]any) (Params, map[string]bool) {
+		resolved, pending := Params{}, map[string]bool{}
+		for _, k := range sortedKeys(params) {
+			if !refs(params[k]) {
+				pending[k] = true
+				continue
+			}
+			val, err := r.Resolve(params[k])
+			if err != nil {
+				pending[k] = true
+				continue
+			}
+			resolved[k] = val
+		}
+		return resolved, pending
+	}
 	steps := func(where string, list []*procedure.Step) {
 		for _, s := range list {
 			c := s.Action
@@ -87,19 +105,7 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 				c = CheckpointCall(s)
 			}
 			if c != nil {
-				resolved, pending := Params{}, map[string]bool{}
-				for _, k := range sortedKeys(c.Params) {
-					if !refs(c.Params[k]) {
-						pending[k] = true
-						continue
-					}
-					val, err := r.Resolve(c.Params[k])
-					if err != nil {
-						pending[k] = true
-						continue
-					}
-					resolved[k] = val
-				}
+				resolved, pending := resolve(c.Params)
 				if a, ok := reg.LookupAction(c.Type); ok && a.Preflight != nil {
 					for _, err := range a.Preflight(resolved, pending) {
 						errs = append(errs, fmt.Errorf("step %q%s: %w", s.ID, where, err))
@@ -132,8 +138,14 @@ func Preflight(proc *procedure.Procedure, reg *Registry, r *Resolver) error {
 	used := usedSessions(proc)
 	browserSessions(proc, reg, used)
 	for _, sess := range proc.Sessions {
-		if used[sess.Name] {
-			refs(sess.Params)
+		if !used[sess.Name] {
+			continue
+		}
+		resolved, pending := resolve(sess.Params)
+		if k, ok := reg.LookupSessionKind(sess.Type); ok && k.Preflight != nil {
+			for _, err := range k.Preflight(resolved, pending) {
+				errs = append(errs, fmt.Errorf("session %q: %w", sess.Name, err))
+			}
 		}
 	}
 	return errors.Join(errs...)

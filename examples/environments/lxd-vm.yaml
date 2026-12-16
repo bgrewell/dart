@@ -1,0 +1,31 @@
+# An Ubuntu virtual machine on LXD, with its console turned on for the
+# console steps, in a project of its own.
+#
+#   DART_SECRET_CONSOLE_PASSWORD=... dart run examples/procedures/console-login.yaml --env examples/environments/lxd-vm.yaml
+#
+# The machine is created before the first step and deleted after the
+# last, however the run ends; --cleanup none keeps it.
+#
+# Prerequisites: LXD installed and running on this host, with virtual
+# machine support. DART reaches the console's QMP socket, in LXD's
+# root-owned directory, as root, or else through passwordless sudo for
+# socat, install, cat and rm: see "Console access" in docs/node-types.md.
+version: 1
+kind: environment
+
+id: lxd-vm
+title: An Ubuntu virtual machine on LXD, with its console
+
+lxd:
+  project:
+    name: dart-console
+    description: DART console example
+
+nodes:
+  - name: vm
+    type: lxd-vm
+    options:
+      image: ubuntu:noble
+      console:
+        qmp: true
+        sudo: auto

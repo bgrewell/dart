@@ -13,10 +13,11 @@ import (
 	"github.com/bgrewell/dart/internal/engine"
 )
 
-// The directories of a browser run's evidence.
+// The directories of a browser or console run's evidence.
 const (
 	ScreenshotsDir = "screenshots"
 	BrowserDir     = "browser"
+	ConsoleDir     = "console"
 )
 
 // The kinds of the record's browser evidence, beside artifacts'.
@@ -41,6 +42,7 @@ var evidenceKinds = map[string]struct {
 	engine.EvidenceDOM:        {KindDOM, BrowserDir, "text/html; charset=utf-8", true},
 	EvidenceTrace:             {KindTrace, BrowserDir, "application/zip", false},
 	EvidenceBrowserLog:        {KindLog, BrowserDir, "application/x-ndjson", true},
+	engine.EvidenceScreen:     {artifacts.KindScreenText, ConsoleDir, "text/plain; charset=utf-8", true},
 }
 
 // The kinds of a run's own browser evidence, which no step owns.
@@ -51,8 +53,8 @@ const (
 	EvidenceBrowserLog = "browser-log"
 )
 
-// StepEvidence returns where step stores its evidence: screenshots/ and
-// browser/.
+// StepEvidence returns where step stores its evidence: screenshots/,
+// browser/ and console/.
 func (r *Recorder) StepEvidence(step string) engine.EvidenceSink {
 	return &evidenceSink{r: r, step: step}
 }

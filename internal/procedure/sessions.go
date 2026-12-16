@@ -159,17 +159,23 @@ func (v *procValidator) callSession(sc SessionCatalog, used map[string]bool, c *
 // that type, or the HTTP one when want is "".
 func (v *procValidator) sessionNames(want string) string {
 	def := DefaultSession
-	if want == SessionTypeBrowser {
+	switch want {
+	case SessionTypeBrowser:
 		def = DefaultBrowserSession
+	case SessionTypeConsole:
+		def = "" // a console session needs a node, so there is no default
 	}
 	names := []string{}
-	hasDefault := false
+	hasDefault := def == ""
 	for _, s := range v.proc.Sessions {
 		names = append(names, s.Name)
 		hasDefault = hasDefault || s.Name == def
 	}
 	if !hasDefault {
 		names = append(names, def)
+	}
+	if len(names) == 0 {
+		return "it declares none"
 	}
 	sort.Strings(names)
 	return fmt.Sprintf("it can name %s", strings.Join(names, ", "))

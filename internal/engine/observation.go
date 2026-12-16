@@ -11,12 +11,14 @@ import (
 // and the JSON document the action produced, if any, which assertions and
 // step outputs query with JSONPath.
 type Observation struct {
-	// Kind names the record: "cli", "http", "script" or "browser".
+	// Kind names the record: "cli", "http", "script", "browser" or
+	// "console".
 	Kind    string         `json:"kind"`
 	CLI     *CLIRecord     `json:"cli,omitempty"`
 	HTTP    *HTTPRecord    `json:"http,omitempty"`
 	Script  *ScriptRecord  `json:"script,omitempty"`
 	Browser *BrowserRecord `json:"browser,omitempty"`
+	Console *ConsoleRecord `json:"console,omitempty"`
 	// Claim is the outcome a script reported, or a manual step's answer
 	// maps to, if any: a claim the outcome's assertions must back up.
 	Claim string `json:"claimed_outcome,omitempty"`
@@ -41,6 +43,18 @@ type BrowserRecord struct {
 	URL        string `json:"url"`
 	Title      string `json:"title"`
 	DurationMS int64  `json:"duration_ms"`
+}
+
+// ConsoleRecord is what a console action did: in which session, on
+// which node, the keys it pressed or the text it typed, and how long it
+// took. Text from a secret is never recorded: Secret says it was typed.
+type ConsoleRecord struct {
+	Session    string   `json:"session"`
+	Node       string   `json:"node"`
+	Keys       []string `json:"keys,omitempty"`
+	Text       string   `json:"text,omitempty"`
+	Secret     bool     `json:"secret,omitempty"`
+	DurationMS int64    `json:"duration_ms"`
 }
 
 // CLIRecord is what a command did.
@@ -263,6 +277,12 @@ func (o *Observation) redacted(r *Redactor) *Observation {
 		b := *o.Browser
 		b.URL, b.Title = r.String(b.URL), r.String(b.Title)
 		out.Browser = &b
+	}
+	if o.Console != nil {
+		c := *o.Console
+		c.Text = r.String(c.Text)
+		c.Keys = append([]string(nil), o.Console.Keys...)
+		out.Console = &c
 	}
 	if o.HTTP != nil {
 		h := *o.HTTP

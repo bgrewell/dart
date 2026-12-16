@@ -1,0 +1,56 @@
+# Signs in at a virtual machine's text console, as a person at its
+# keyboard would, and checks the kernel from the shell there. The
+# password is a secret: typed, but never recorded.
+#
+#   DART_SECRET_CONSOLE_PASSWORD=... dart run examples/procedures/console-login.yaml --env examples/environments/lxd-vm.yaml
+version: 1
+kind: procedure
+
+id: examples.console-login
+title: Sign in at a virtual machine's console
+
+sessions:
+  vm:
+    type: console
+    node: vm
+
+steps:
+  - id: set-password
+    title: Give the ubuntu user a password
+    action:
+      type: cli.exec
+      target: vm
+      # cloud-init creates the ubuntu user as the machine first boots
+      command: cloud-init status --wait > /dev/null; echo 'ubuntu:{{secret.console_password}}' | chpasswd
+
+  - id: login-prompt
+    title: Wait for the login prompt
+    action: { type: console.press, session: vm, keys: ret }
+    assert:
+      - { type: console.text, contains: "login:", timeout: 3m }
+
+  - id: user
+    title: Type the user name
+    action: { type: console.type, session: vm, text: "ubuntu\n" }
+    assert:
+      - { type: console.text, contains: "Password:", timeout: 30s }
+
+  - id: password
+    title: Type the password
+    action: { type: console.type, session: vm, text: "{{secret.console_password}}\n" }
+    assert:
+      - { type: console.text, matches: "(?m)^ubuntu@[^:]+:~\\$", timeout: 30s }
+    capture: { screenshot: signed-in }
+
+  - id: kernel
+    title: Check the kernel from the console's shell
+    action: { type: console.type, session: vm, text: "uname -s\n" }
+    assert:
+      - { type: console.text, matches: "(?m)^Linux$", timeout: 10s }
+
+  - id: sign-out
+    title: Sign out
+    action: { type: console.press, session: vm, keys: ctrl-d }
+    assert:
+      # A fresh prompt, not the one signed in at: that reads "login: ubuntu"
+      - { type: console.text, matches: "(?m)login:$", timeout: 30s }

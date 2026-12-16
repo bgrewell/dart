@@ -771,6 +771,9 @@ func (e *Executor) liveEval(ctx context.Context, a *Assertion, live LiveContext,
 		}
 	}()
 	live.Session = func(string) (Session, bool) { return nil, false }
+	live.Open = func(_ context.Context, name string) (Session, error) {
+		return nil, fmt.Errorf("session %q: this run has no sessions", name)
+	}
 	if sessions := e.sessions; sessions != nil {
 		live.Session = func(name string) (Session, bool) {
 			sess, ok := sessions.peek(name)
@@ -778,6 +781,9 @@ func (e *Executor) liveEval(ctx context.Context, a *Assertion, live LiveContext,
 				sessions.touch(live.Step, name)
 			}
 			return sess, ok
+		}
+		live.Open = func(ctx context.Context, name string) (Session, error) {
+			return sessions.get(ctx, live.Step, name)
 		}
 	}
 	return a.LiveEval(ctx, live, params)

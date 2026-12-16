@@ -370,6 +370,11 @@ const DefaultBrowserSession = "browser"
 // SessionTypeBrowser is the type of a browser session.
 const SessionTypeBrowser = "browser"
 
+// SessionTypeConsole is the type of a console session: the text console
+// of an environment's virtual machine. It has no default session, as it
+// needs a node.
+const SessionTypeConsole = "console"
+
 // DefaultSessions maps the name of each session a procedure has without
 // declaring it to its type.
 var DefaultSessions = map[string]string{DefaultSession: SessionTypeHTTP, DefaultBrowserSession: SessionTypeBrowser}
