@@ -153,6 +153,10 @@ type LiveContext struct {
 	// Session returns the run's session called name if it is open,
 	// without opening it.
 	Session func(name string) (Session, bool)
+	// Open returns the run's session called name, opening it on first
+	// use, for an assertion whose session opening changes nothing it
+	// looks at, as a console's does.
+	Open func(ctx context.Context, name string) (Session, error)
 }
 
 // Assertion is a registered assertion type.

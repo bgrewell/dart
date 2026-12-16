@@ -12,6 +12,7 @@ import (
 	"github.com/bgrewell/dart/internal/engine"
 	"github.com/bgrewell/dart/internal/facts"
 	"github.com/bgrewell/dart/pkg/ifaces"
+	"github.com/bgrewell/dart/pkg/nodetypes"
 )
 
 // Builder constructs an environment's nodes and platforms from its
@@ -184,6 +185,26 @@ func (e *Env) Nodes() []NodeInfo {
 func (e *Env) HasNode(name string) bool {
 	_, ok := e.types[name]
 	return ok
+}
+
+// ConsoleHost returns why the node called name cannot host a console
+// session, or nil when it can: it must be of a type with a console, with
+// the console turned on in its options. It needs no setup, so pre-flight
+// can ask it.
+func (e *Env) ConsoleHost(name string) error {
+	for _, n := range e.cfg.Nodes {
+		if n.Name != name {
+			continue
+		}
+		if !nodetypes.Supports(n.Type, nodetypes.CapabilityConsole) {
+			return fmt.Errorf("node %s is of type %s, which cannot host a console session (it needs one of %s, with console: {qmp: true})", name, n.Type, nodetypes.SupportingTypes(nodetypes.CapabilityConsole))
+		}
+		if !nodetypes.ConsoleOptedIn(n.Type, n.Options) {
+			return fmt.Errorf("node %s does not have its console turned on: add console: {qmp: true} to its options in environment %s", name, e.id)
+		}
+		return nil
+	}
+	return fmt.Errorf("node %s is not one of environment %s's own nodes, so it cannot host a console session", name, e.id)
 }
 
 // NodeFact returns a fact of one of the environment's nodes.

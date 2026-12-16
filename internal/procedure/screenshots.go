@@ -62,9 +62,28 @@ func (v *procValidator) screenshots(sc SessionCatalog, used map[string]bool) {
 			}
 		}
 		// Without a session, the screenshot is of the step's own browser
-		// session, or the default one, as a browser assertion's is
-		if _, named := shot.Call.Params[SessionParam]; named {
-			v.callSession(sc, used, shot.Call, SessionTypeBrowser, where, "takes its screenshot of")
+		// or console session, or the default browser one, as a browser
+		// assertion's is
+		_, named := shot.Call.Params[SessionParam]
+		console := v.sessionType(shot.Call.Params[SessionParam]) == SessionTypeConsole
+		if !named && sc != nil && st.Action != nil {
+			console = sc.ActionSession(st.Action.Type) == SessionTypeConsole
+		}
+		if named {
+			want := SessionTypeBrowser
+			if console {
+				want = SessionTypeConsole
+			}
+			v.callSession(sc, used, shot.Call, want, where, "takes its screenshot of")
+		}
+		if console {
+			// A console's screenshot is its whole display: there is no
+			// page to scroll or element to pick
+			for _, k := range []string{"full_page", "target"} {
+				if _, given := shot.Call.Params[k]; given {
+					v.errorf(shot.Call.ParamPos(k), "%s: %s is for a browser page; a console session's screenshot is always its whole display", where, k)
+				}
+			}
 		}
 	}
 }
@@ -73,4 +92,17 @@ func (v *procValidator) screenshots(sc SessionCatalog, used map[string]bool) {
 // run record.
 func ScreenshotFile(step, name string) string {
 	return "screenshots/" + step + "-" + name + ".png"
+}
+
+// sessionType is the type of the session a literal name names: a
+// declared session's, or a default session's; "" when it names none.
+func (v *procValidator) sessionType(raw any) string {
+	name, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	if decl := v.proc.Session(name); decl != nil {
+		return decl.Type
+	}
+	return DefaultSessions[name]
 }

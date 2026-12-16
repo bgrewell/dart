@@ -1,6 +1,7 @@
 // Package actions provides the engine's built-in action types: cli.exec,
-// which runs a command on a node, http.request, and the browser actions,
-// with the session types they run in and the browser's live assertions.
+// which runs a command on a node, http.request, and the browser and
+// console actions, with the session types they run in and their live
+// assertions.
 package actions
 
 import (
@@ -41,6 +42,14 @@ type Options struct {
 	// Browser is the run's browser helper; nil where no browser can run,
 	// as in dart validate, where opening a browser session fails.
 	Browser BrowserDriver
+	// ConsoleHost says why a node of the run's environment cannot host a
+	// console session, or nil when it can; pre-flight asks it. Nil means
+	// the run has no environment, so no node can.
+	ConsoleHost func(node string) error
+	// Secrets lists the run's secret values, as its redactor holds them,
+	// so console screen text is cleared of a secret even where it wraps
+	// from one row to the next; nil means none.
+	Secrets func() []string
 }
 
 // Register adds the built-in actions to reg.
@@ -69,7 +78,28 @@ func Register(reg *engine.Registry, opts Options) error {
 	if err := registerBrowser(reg, opts.Browser); err != nil {
 		return err
 	}
+	if err := registerConsole(reg, t, opts.ConsoleHost, opts.Secrets); err != nil {
+		return err
+	}
 	return reg.AddAction(scriptPlaywright(opts.Browser, sleep))
+}
+
+// registerConsole adds the console session type, actions and assertion.
+func registerConsole(reg *engine.Registry, t targets, host func(string) error, secrets func() []string) error {
+	if err := reg.AddSessionKind(consoleSessionKind(t, host, secrets)); err != nil {
+		return err
+	}
+	for _, a := range consoleActions() {
+		if err := reg.AddAction(a); err != nil {
+			return err
+		}
+	}
+	for _, a := range consoleAssertions() {
+		if err := reg.AddAssertion(a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // registerBrowser adds the browser session type, actions and assertions.

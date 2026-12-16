@@ -306,6 +306,8 @@ dart-artifacts/run-20261215T030041Z-142127/
 ├── screenshots/
 │   ├── <step id>-<name>.png   a step's capture.screenshot
 │   └── <step id>-failure.png  the page of a browser step that failed
+├── console/
+│   └── <step id>-failure.txt  the screen of a console step that failed, redacted
 ├── browser/
 │   ├── <step id>-dom.html     the DOM of a browser step that failed, redacted
 │   ├── console.jsonl          what the pages logged, and their errors
@@ -318,9 +320,10 @@ dart-artifacts/run-20261215T030041Z-142127/
 `files/` exists only when a step captured something, `logs/` only when a
 script wrote on stderr or a step used a browser, `api/` only when a step
 sent an HTTP request, `screenshots/` and `browser/` only when a step
-used a browser (see [What is recorded](#what-is-recorded)), and
+used a browser, `console/` only when a console step failed, and
 `checkpoints/` only when a run took a
-[checkpoint](#checkpoints-and-resume).
+[checkpoint](#checkpoints-and-resume): see [What is
+recorded](#what-is-recorded) and [Console](#console).
 
 **Secrets never reach the record.** Everything written passes through
 the same redaction as the console, including the copies of definitions
@@ -1049,9 +1052,14 @@ In `junit.xml`, a resumed step is skipped with the message `resumed: ran
 in the run this one resumed from`. `--cleanup created`, the default,
 keeps the resumed nodes, so the same checkpoint can be resumed again.
 
-Sessions start afresh: a browser or HTTP session that steps on both
-sides of the checkpoint use does not keep what the earlier steps did in
-it, such as signing in. The run warns about each such session.
+Sessions start afresh: a browser, HTTP or console session that steps on
+both sides of the checkpoint use does not keep what the earlier steps
+did in it, such as signing in. The run warns about each such session,
+counting a `console.text` or screenshot that reads its step's session
+without naming it, and an outcome's assertions, which are judged after
+the checkpoint. A console session connects afresh to the restored node,
+so its screen is what the snapshot holds: the guest's login shell
+survives only a `stateful` checkpoint.
 
 Rules, checked by `dart validate`:
 
@@ -1825,10 +1833,12 @@ reports it on any other.
 ## Sessions
 
 A session is something that steps share for the length of a run. This
-build has two types. `http` is an HTTP client whose cookie jar lasts from
-one step to the next, so a step can sign in and the steps after it call
-the application as the signed-in user. `browser` is a browser page, which
-the [browser steps](#browser) work through. A procedure declares its
+build has three types. `http` is an HTTP client whose cookie jar lasts
+from one step to the next, so a step can sign in and the steps after it
+call the application as the signed-in user. `browser` is a browser page,
+which the [browser steps](#browser) work through. `console` is the text
+console of an environment's virtual machine, which the [console
+steps](#console) type on and read. A procedure declares its
 sessions by name, and a step names the one it runs in with `session:`.
 
 ```yaml
@@ -2309,6 +2319,17 @@ The short form is a name; the long form is a mapping with `name` and:
 | `target` | Only this element: a [target](#targets). Not with `full_page`. |
 | `session` | The browser session to take: by default the step's own, else `browser`, as for [assertions](#browser-assertions). |
 
+A console step's screenshot is of its [console session](#console)'s
+whole display, which `session:` can name too. `full_page` and `target`
+are for browser pages: on a console session, `dart validate` reports
+them.
+
+**A console screenshot is not redacted.** It is a picture of the
+display, and DART cannot mask pixels: a guest that echoes a secret, or
+prints one, shows it in the screenshot as on the screen. Screen text is
+redacted; a screenshot is not. Don't capture a screenshot of a console
+step whose screen may show a secret.
+
 It is saved as `screenshots/<step id>-<name>.png`. A name is lowercase
 letters, digits, `.`, `_` and `-`, unique in the procedure, and not
 `failure` or `page`, which [diagnostics](#diagnostics) use; `dart
@@ -2456,6 +2477,166 @@ the results, the logs or the DOM snapshots, and an error that echoes a
 target or value is redacted like any other. Pictures and traces are
 another matter: see [What browser evidence may
 contain](#what-browser-evidence-may-contain).
+
+## Console
+
+Console steps work at a virtual machine's text console as a person at
+its keyboard would: they press keys, type, and wait for the screen to
+show something, such as a login prompt or an installer's question. They
+reach machines nothing else can, before the network is up, in a rescue
+shell or in an installer.
+
+```yaml
+sessions:
+  vm:
+    type: console
+    node: vm
+
+steps:
+  - id: login-prompt
+    title: Wait for the login prompt
+    action: { type: console.press, session: vm, keys: ret }
+    assert:
+      - { type: console.text, contains: "login:", timeout: 3m }
+
+  - id: user
+    title: Type the user name
+    action: { type: console.type, session: vm, text: "ubuntu\n" }
+    assert: [{ type: console.text, contains: "Password:" }]
+
+  - id: password
+    title: Type the password
+    action: { type: console.type, session: vm, text: "{{secret.console_password}}\n" }
+    assert:
+      - { type: console.text, matches: "(?m)^ubuntu@[^:]+:~\\$" }
+    capture: { screenshot: signed-in }
+```
+
+[`examples/procedures/console-login.yaml`](../examples/procedures/console-login.yaml)
+signs in at the console of the virtual machine in
+[`examples/environments/lxd-vm.yaml`](../examples/environments/lxd-vm.yaml).
+
+### The console session
+
+A `console` session is one node's console. The node comes from the
+run's environment (`--env`): an `lxd-vm` node, or an `lxd` node with
+`instance_type: virtual-machine`, with its console turned on in its
+options, as the legacy console step needs:
+
+```yaml
+nodes:
+  - name: vm
+    type: lxd-vm
+    options:
+      image: ubuntu:noble
+      console:
+        qmp: true
+        sudo: auto      # auto, always or never
+```
+
+DART sends keys through a QMP socket it asks QEMU to open, and reads the
+screen from the guest's `/dev/vcsa`, as the legacy console step does.
+The socket and screenshots live in LXD's root-owned directory, so `sudo`
+says how DART reaches them: `auto` uses `sudo -n` when DART is not root,
+`always` uses it even as root, and `never` refuses unless DART is root.
+LXD must be local. [Console access](node-types.md#console-access) in
+the node types documentation lists every option and the sudoers line a
+non-root run needs; the node's setup checks it before the machine is
+created. Screen text is read through the LXD guest agent, which the
+machine's image must run.
+
+| Parameter | Meaning |
+|---|---|
+| `type` | Required: `console`. |
+| `node` | Required: the environment's node whose console it is. |
+| `vt` | The virtual terminal `console.text` reads, and a failed step's evidence shows: 1 to 63 (default `1`). |
+| `key_delay` | The pause between keys (default none, at most `5s`). |
+| `hold` | How long each key is held down: `10ms` to `200ms` (default `50ms`). A key held longer starts repeating. |
+
+Its parameters can use `input`, `env`, `secret` and `os` references, as
+any session's can. Pre-flight checks, before anything is set up, that the
+node is one of the environment's and that it can host a console: a node
+of another type, one without `console: {qmp: true}`, or a run with no
+environment refuses the run with exit `2`. `dart validate` checks the
+parameters, but cannot check the node: a procedure names no environment
+until it runs.
+
+There is no default console session: a console action or assertion names
+its session, and `dart validate` reports one that does not.
+
+The session opens the first time a step uses it, once per run, or per
+case in `dart test`, and closes after the last step, before the
+environment is cleaned up, like any session. It connects to QEMU afresh
+for each action, so it lasts through a reboot of the guest, which
+restarts QEMU with a new socket: a step after `console.press` with
+`ctrl-alt-delete` waits for the console to come back.
+
+### Console actions
+
+| Action | Parameters | What it does |
+|---|---|---|
+| `console.type` | `text` | Types the text as a US keyboard would: a newline presses Enter, a tab Tab. Text a US keyboard cannot type, such as `é`, is an error. |
+| `console.press` | `keys` | Presses keys one after another: a key or a list, each a key or chord such as `ret`, `esc`, `tab`, `up`, `f2`, `ctrl-c`, `alt-f2` or `ctrl-alt-delete`, as the legacy console step names them. |
+
+Both take `session`, required, and `timeout`: how long the keys may take
+to go out (default `60s`).
+
+**Secrets.** Text from a secret, `text: "{{secret.root_password}}\n"`,
+is typed but never recorded: the result marks the action `secret: true`
+instead of keeping its text. DART also adds the value to the node's
+record of what was typed, so it is replaced with `[REDACTED]` in every
+screen text it reports later, from any step, on the node, even when the
+guest echoes it. The run's other secrets are cleared from screen text
+the same way. The screen is searched as one stream of full-width rows,
+so a secret that wraps from one row to the next is found, and
+`[REDACTED]` stands in each row for its part. A piece of a secret, eight
+characters or longer, cut off by the screen's edge is cleared too, but
+only at the very edge: the end of one that starts the screen's first
+cell, its start scrolled away, and the start of one that is the last
+text shown. A shorter piece, or one anywhere else, stays.
+
+Redaction is only of what leaves DART: an assertion's actual text, the
+`console/<step>-failure.txt` evidence, the run's results and logs.
+`console.text` matches the screen as it is, so a secret that starts or
+ends with the text an assertion waits for, such as a password beginning
+`root`, does not hide that text from it. An error while typing a secret withholds its details,
+which could quote it. A [screenshot](#screenshots) cannot be redacted: a guest that
+shows the secret shows it in the picture.
+
+### `console.text`
+
+`console.text` reads the screen, again and again until it shows the text
+or its timeout ends, so it waits as well as checks:
+
+| Parameter | Meaning |
+|---|---|
+| `contains` | Text on the screen. |
+| `matches` | A regular expression (RE2) the screen's text matches. The screen is its rows joined with newlines, so `(?m)` makes `^` and `$` match at each row. |
+| `session` | The console session to read: by default the one the step's console action runs in. Required on any other step, and in an outcome's assertions: `dart validate` reports one that has none. |
+| `timeout` | How long to keep reading before it fails (default `5s`). |
+
+Give one of `contains` and `matches`. It reads the screen every half
+second; each read runs a command in the guest, and is bounded by the
+timeout, so a guest that does not answer cannot hold the step longer.
+At a [decision point](#outcomes-and-decisions) it reads once a round,
+and the decision's own timeout bounds the polling, as it does a browser
+assertion's: a step can wait for an installer to show either its next
+question or a known error. Unlike a browser assertion, it opens its
+session when no step has yet, as reading a screen changes nothing.
+
+A `console.text` that fails reports the screen it last read, with the
+virtual terminal, and why the last read failed, if it did.
+
+### Console evidence
+
+A console step that fails leaves the text of its session's screen in
+`console/<step id>-failure.txt`, redacted: the run's secrets become
+`***`, and what was typed from a secret on the node `[REDACTED]`. A step
+that used several sessions names the file
+`console/<step id>-<session>-failure.txt` for each but the first. A
+`capture.screenshot` of a console step is a PNG of the whole display,
+in `screenshots/`, as a browser step's is; like any screenshot, it is
+not redacted.
 
 ## Suites
 

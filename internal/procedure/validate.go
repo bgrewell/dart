@@ -98,6 +98,9 @@ type procValidator struct {
 	catalog TypeCatalog
 	// deciders lists, per outcome, the steps whose decide: names it.
 	deciders map[string][]*Step
+	// unnamed lists the session types a call needs but names no session
+	// of: an error, which may be why a declared session looks unused.
+	unnamed map[string]bool
 }
 
 func (v *procValidator) validate() {

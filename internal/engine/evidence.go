@@ -14,6 +14,8 @@ const (
 	EvidenceScreenshot = "screenshot"
 	// EvidenceDOM is a page's HTML, as the browser had it.
 	EvidenceDOM = "dom"
+	// EvidenceScreen is the text of a console's screen.
+	EvidenceScreen = "screen"
 )
 
 // EventStepWarning is something a person should know about a step that
@@ -66,10 +68,10 @@ type EvidenceSink interface {
 
 // StepEvidence is a file of evidence a step left, as its result lists it.
 type StepEvidence struct {
-	// Kind is screenshot or dom.
+	// Kind is screenshot, dom or screen.
 	Kind string `json:"kind"`
 	// Name is the capture.screenshot's name, or failure or page for
-	// DART's browser diagnostics.
+	// DART's browser and console diagnostics.
 	Name string `json:"name"`
 	// Path is the file's place in the run record.
 	Path    string `json:"path"`
@@ -185,16 +187,16 @@ func (e *Executor) stepEvidence(ctx context.Context, ps *PlanStep, sr *StepResul
 }
 
 // screenshot takes a step's capture.screenshot, of the session it names,
-// else of the step's own browser session, the one its action or script
-// names or the default one, whether or not it opened, else of the
-// default one.
+// else of the step's own browser or console session, the one its action
+// or script names or the default browser one, whether or not it opened,
+// else of the default browser one.
 func (e *Executor) screenshot(ctx context.Context, ps *PlanStep, sr *StepResult, obs *Observation, sink EvidenceSink) error {
 	shot := ps.Step.Capture.Screenshot
 	params, err := e.resolver.ResolveParams(shot.Call.Params)
 	if err != nil {
 		return fmt.Errorf("resolving its parameters: %w", err)
 	}
-	own := ps.browserSession()
+	own := ps.screenshotSession()
 	name := own
 	switch {
 	case name != "":
@@ -222,6 +224,9 @@ func (e *Executor) screenshot(ctx context.Context, ps *PlanStep, sr *StepResult,
 		if name == own {
 			// The step's own session: the step opened it, or failed to.
 			// No other session's page stands in for it
+			if ps.browserSession() == "" {
+				return fmt.Errorf("session %s has no screen: it failed to open", name)
+			}
 			return fmt.Errorf("session %s has no page: it failed to open", name)
 		}
 		return fmt.Errorf("session %s has no page yet: no step has used it", name)
@@ -299,4 +304,18 @@ func (ps *PlanStep) browserSession() string {
 		return name
 	}
 	return procedure.DefaultBrowserSession
+}
+
+// screenshotSession is the session a step's capture.screenshot is of
+// when it names none: its browser session, else the console session its
+// console action runs in; "" when it runs in neither.
+func (ps *PlanStep) screenshotSession() string {
+	if name := ps.browserSession(); name != "" {
+		return name
+	}
+	if ps.Call == nil || ps.Action == nil || ps.Action.Session != procedure.SessionTypeConsole {
+		return ""
+	}
+	name, _ := ps.Call.Params[procedure.SessionParam].(string)
+	return name
 }
