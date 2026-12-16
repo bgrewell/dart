@@ -123,3 +123,70 @@ func TestRedactorSecrets(t *testing.T) {
 	r.Add("ab\ncdef")
 	assert.Equal(t, []string{"ab\ncdef", "cdef", "ab"}, r.Secrets())
 }
+
+// A cut-off piece is removed only when it is at least MinFragment long,
+// and only at the screen's very edges: starting at its first cell, or
+// ending the last text it shows.
+func TestRedactScreenEdges(t *testing.T) {
+	tests := []struct {
+		name    string
+		screen  Screen
+		secrets []string
+		want    string
+	}{
+		{
+			name:    "a common word a secret ends with stays at the top",
+			screen:  screenOf(20, "ubuntu@vm:~$ ls", "x"),
+			secrets: []string{"S3cret-ubuntu"},
+			want:    "ubuntu@vm:~$ ls\nx",
+		},
+		{
+			name:    "a prompt a secret starts with stays at the bottom",
+			screen:  screenOf(20, "x", "vm login: root"),
+			secrets: []string{"rootQ7!pass"},
+			want:    "x\nvm login: root",
+		},
+		{
+			name:    "seven characters at the top stay",
+			screen:  screenOf(20, "rdf1sh tail", "x"),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    "rdf1sh tail\nx",
+		},
+		{
+			name:    "eight characters at the top go",
+			screen:  screenOf(20, "w0rdf1sh tail", "x"),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    "[REDACTED] tail\nx",
+		},
+		{
+			name:    "eight characters at the bottom go",
+			screen:  screenOf(20, "x", "pw: hunter2-", ""),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    "x\npw: [REDACTED]",
+		},
+		{
+			name:    "not at the first cell, a piece at the top stays",
+			screen:  screenOf(20, " w0rdf1sh tail", "x"),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    " w0rdf1sh tail\nx",
+		},
+		{
+			name:    "not the last text shown, a piece at the bottom stays",
+			screen:  screenOf(20, "pw: hunter2-", "more"),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    "pw: hunter2-\nmore",
+		},
+		{
+			name:    "a whole secret is removed anywhere, wrapped or not",
+			screen:  screenOf(10, "ab hunter2", "-Sw0rdf1sh", "c"),
+			secrets: []string{"hunter2-Sw0rdf1sh"},
+			want:    "ab [REDACTED]\n[REDACTED]\nc",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, RedactScreen(tt.screen, tt.secrets))
+		})
+	}
+	assert.Equal(t, 8, MinFragment)
+}

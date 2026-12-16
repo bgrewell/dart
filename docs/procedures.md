@@ -2584,10 +2584,17 @@ screen text it reports later, from any step, on the node, even when the
 guest echoes it. The run's other secrets are cleared from screen text
 the same way. The screen is searched as one stream of full-width rows,
 so a secret that wraps from one row to the next is found, and
-`[REDACTED]` stands in each row for its part. A piece of a secret, four
-characters or longer, cut off by the screen's edge is cleared too: the
-end of one at the very top, its start scrolled away, and the start of
-one at the very end of what is shown. An error while typing a secret withholds its details,
+`[REDACTED]` stands in each row for its part. A piece of a secret, eight
+characters or longer, cut off by the screen's edge is cleared too, but
+only at the very edge: the end of one that starts the screen's first
+cell, its start scrolled away, and the start of one that is the last
+text shown. A shorter piece, or one anywhere else, stays.
+
+Redaction is only of what leaves DART: an assertion's actual text, the
+`console/<step>-failure.txt` evidence, the run's results and logs.
+`console.text` matches the screen as it is, so a secret that starts or
+ends with the text an assertion waits for, such as a password beginning
+`root`, does not hide that text from it. An error while typing a secret withholds its details,
 which could quote it. A [screenshot](#screenshots) cannot be redacted: a guest that
 shows the secret shows it in the picture.
 

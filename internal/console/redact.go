@@ -93,7 +93,7 @@ func (r *Redactor) Secrets() []string {
 // text that scrolled away; at its end, a secret's start whose rest is not
 // shown. A shorter piece says too little of the secret, and too often
 // matches ordinary text.
-const MinFragment = 4
+const MinFragment = 8
 
 // RedactScreen returns the screen's text, rows joined with '\n' and
 // trailing empty rows dropped, with every secret replaced by

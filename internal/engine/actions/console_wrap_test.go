@@ -53,3 +53,50 @@ func TestConsoleWrappedSecretsAreRedacted(t *testing.T) {
 		assert.NotContains(t, flat, "s3cret")
 	}
 }
+
+// console.text matches the screen as shown, not as redacted: a secret
+// that starts with the text an assertion waits for does not hide it. What
+// is reported of the screen is still redacted.
+func TestConsoleTextMatchesTheRawScreen(t *testing.T) {
+	const pw = "ubuntu@vm-S3cret!"
+	tests := []struct {
+		name   string
+		assert string
+		passed bool
+	}{
+		{name: "the expected text a secret starts with", assert: `{ type: console.text, contains: "ubuntu@vm", timeout: 1s }`, passed: true},
+		{name: "a pattern over it", assert: `{ type: console.text, matches: "(?m)^ubuntu@vm$", timeout: 1s }`, passed: true},
+		{name: "a failure reports it redacted", assert: `{ type: console.text, contains: "nope", timeout: 1s }`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The last text shown starts the secret: an edge fragment
+			node := &fakeConsoleNode{screen: fakeScreen{texts: []string{"Welcome\nubuntu@vm"}}}
+			redactor := &engine.Redactor{}
+			reg := registry(t, Options{Nodes: map[string]ifaces.Node{"vm1": node}, Environment: "lab",
+				ConsoleHost: func(string) error { return nil }, Secrets: redactor.Values})
+			doc, issues := procedure.Parse("p.yaml", []byte(consoleHead+`steps:
+  - id: login
+    title: Log in
+    action: { type: console.type, session: vm, text: "{{secret.pw}}\n" }
+    assert:
+      - `+tt.assert+`
+`))
+			require.Empty(t, issues)
+			plan, issues := engine.Compile(doc, reg)
+			require.Empty(t, issues)
+			r := &engine.Resolver{Secrets: &engine.Secrets{File: map[string]string{"pw": pw}}, Redactor: redactor}
+			ev := &evidence{files: map[string]string{}}
+			res := engine.NewExecutor(r, redactor, engine.WithEvidence(func(string) engine.EvidenceSink { return ev })).Run(context.Background(), plan)
+			a := res.Steps[0].Assertions[0]
+			assert.Equal(t, tt.passed, a.Status == engine.StepPassed, a.Actual+a.Message)
+			if tt.passed {
+				assert.Equal(t, "on screen", a.Actual)
+				assert.Empty(t, ev.files)
+				return
+			}
+			assert.Equal(t, "screen (vt1):\nWelcome\n[REDACTED]", a.Actual)
+			assert.Equal(t, "screen:Welcome\n[REDACTED]\n", ev.files["console/login-failure.txt"])
+		})
+	}
+}

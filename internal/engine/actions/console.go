@@ -186,14 +186,25 @@ func openConsoleSession(t targets, name string, p engine.Params, secrets func() 
 	return s, nil
 }
 
-// screen reads the session's virtual terminal, as text cleared of the
-// secrets typed on the node's console.
-func (s *consoleSession) screen(ctx context.Context) (string, error) {
-	sc, err := s.conn.ReadScreen(ctx, s.vt)
-	if err != nil {
-		return "", err
-	}
-	return console.RedactScreen(sc, s.secretValues()), nil
+// screen reads the session's virtual terminal. Its text is raw: what an
+// assertion matches. Only redacted text, from redacted, may leave the
+// process.
+func (s *consoleSession) screen(ctx context.Context) (console.Screen, error) {
+	return s.conn.ReadScreen(ctx, s.vt)
+}
+
+// rawText is the screen's text as shown, rows joined with '\n' and
+// trailing empty rows dropped, laid out as redacted lays it out. It is
+// for matching only: it may hold a secret.
+func rawText(sc console.Screen) string {
+	return strings.TrimRight(sc.Text(), "\n")
+}
+
+// redacted is the screen's text cleared of the secrets typed on the
+// node's console and of the run's secrets: the only form of the screen
+// that is reported, recorded or logged.
+func (s *consoleSession) redacted(sc console.Screen) string {
+	return console.RedactScreen(sc, s.secretValues())
 }
 
 // secretValues are the values the session's screen text is cleared of:
@@ -240,10 +251,11 @@ func (s *consoleSession) StepEnded(ctx context.Context, end engine.StepEnd) ([]e
 	}
 	ctx, cancel := context.WithTimeout(ctx, consoleEvidenceTimeout)
 	defer cancel()
-	text, err := s.screen(ctx)
+	sc, err := s.screen(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the screen for the step's evidence: %w", err)
 	}
+	text := s.redacted(sc)
 	path, err := end.Evidence.AddEvidence(fmt.Sprintf("console/%s-failure.txt", end.Stem), []byte(text+"\n"), engine.EvidenceScreen)
 	if err != nil {
 		return nil, err
@@ -535,19 +547,22 @@ func evalConsoleText(ctx context.Context, live engine.LiveContext, p engine.Para
 		deadline = time.Now().Add(consolePoll * 4)
 	}
 	var lastErr error
-	var last string
+	// The last screen read, raw: it is redacted before it is reported
+	var last console.Screen
 	read := false
 	for {
 		readCtx, cancel := context.WithDeadline(ctx, deadline)
-		text, err := s.screen(readCtx)
+		sc, err := s.screen(readCtx)
 		cancel()
 		if ctx.Err() != nil {
 			return engine.Verdict{Err: ctx.Err()}
 		}
 		switch {
 		case err == nil:
-			read, last, lastErr = true, text, nil
-			if match(text) {
+			read, last, lastErr = true, sc, nil
+			// Matched raw, so a secret that shares text with what is
+			// expected does not hide it
+			if match(rawText(sc)) {
 				return engine.Verdict{Passed: true, Expected: expected, Actual: "on screen"}
 			}
 		case read && errors.Is(err, context.DeadlineExceeded):
@@ -571,7 +586,7 @@ func evalConsoleText(ctx context.Context, live engine.LiveContext, p engine.Para
 		v.Message = fmt.Sprintf("reading vt%d: %v", s.vt, lastErr)
 		return v
 	}
-	v.Actual = fmt.Sprintf("screen (vt%d):\n%s", s.vt, last)
+	v.Actual = fmt.Sprintf("screen (vt%d):\n%s", s.vt, s.redacted(last))
 	if live.Wait {
 		v.Message = fmt.Sprintf("still so after %s", timeout)
 		if lastErr != nil {
